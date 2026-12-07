@@ -1,0 +1,57 @@
+{
+  "name": "dsh-turnguard",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A three-position execution gate for DeepSeek Harness — read-only / execute / full, moved only by a person. Read-only refuses anything that writes to disk or spends money; full behaves as if the plugin were absent, except the switch and the paid providers stay locked.",
+  "author": "doctor9271",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/doctor9271/dsh-turnguard.git"
+  },
+  "homepage": "https://github.com/doctor9271/dsh-turnguard#readme",
+  "keywords": ["dsh", "deepseek-harness", "plugin", "guard", "read-only", "permissions", "safety"],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "audit.mjs",
+    "classify.mjs",
+    "command.mjs",
+    "defaults.mjs",
+    "gate.mjs",
+    "http.mjs",
+    "models.mjs",
+    "paths.mjs",
+    "pulse.mjs",
+    "refuse.mjs",
+    "rules.mjs",
+    "scope.mjs",
+    "scripts.mjs",
+    "snapshot.mjs",
+    "store.mjs",
+    "switch.mjs",
+    "toolcatalog.mjs",
+    "tools.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  },
+  "engines": { "node": ">=20" }
+}

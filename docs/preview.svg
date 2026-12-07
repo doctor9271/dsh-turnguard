@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="Three-position gate: read-only, execute, full">
+  <defs>
+    <linearGradient id="sh" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b92ff"/>
+      <stop offset="1" stop-color="#2f6be0"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(46 66)">
+    <path fill="url(#sh)" fill-rule="evenodd" d="M57 0 L114 22 V66 C114 104 89 133 57 147 C25 133 0 104 0 66 V22 Z"/>
+    <path fill="#ffffff" d="M34 66 H80 V82 H34 Z"/>
+    <circle cx="57" cy="106" r="9" fill="#ffffff"/>
+  </g>
+
+  <g transform="translate(212 0)">
+    <path d="M20 60 H392" stroke="#8b949e" stroke-width="4" stroke-linecap="round" opacity="0.55"/>
+
+    <g transform="translate(0 32)">
+      <rect x="0" y="0" width="392" height="56" rx="28" fill="#8b949e" fill-opacity="0.12" stroke="#8b949e" stroke-width="3"/>
+      <circle cx="34" cy="28" r="12" fill="#8b949e"/>
+      <rect x="70" y="24" width="150" height="8" rx="4" fill="#8b949e" fill-opacity="0.55"/>
+      <rect x="300" y="22" width="16" height="12" rx="6" fill="none" stroke="#8b949e" stroke-width="3"/>
+    </g>
+
+    <g transform="translate(0 112)">
+      <rect x="0" y="0" width="392" height="56" rx="28" fill="#2ea043" fill-opacity="0.16" stroke="#2ea043" stroke-width="4"/>
+      <circle cx="34" cy="28" r="12" fill="#2ea043"/>
+      <path d="M28 28 l5 5 l10 -11" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="70" y="24" width="196" height="8" rx="4" fill="#2ea043" fill-opacity="0.65"/>
+      <rect x="300" y="22" width="16" height="12" rx="6" fill="#2ea043"/>
+      <circle cx="316" cy="28" r="9" fill="#2ea043"/>
+    </g>
+
+    <g transform="translate(0 192)">
+      <rect x="0" y="0" width="392" height="56" rx="28" fill="#d29922" fill-opacity="0.12" stroke="#d29922" stroke-width="3"/>
+      <circle cx="34" cy="28" r="12" fill="#d29922"/>
+      <path d="M28 28 h12 M34 22 v12" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
+      <rect x="70" y="24" width="120" height="8" rx="4" fill="#d29922" fill-opacity="0.55"/>
+      <rect x="300" y="22" width="16" height="12" rx="6" fill="none" stroke="#d29922" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

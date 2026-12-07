@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Turn Guard",
+    "description": "A three-position switch — read-only, execute, full — that only a person can move. Read-only refuses anything that writes to disk or spends money. Full behaves as if this plugin were absent, except the switch itself and the paid providers stay locked.",
+    "detail": "docs/DETAIL.md"
+  }
+}
