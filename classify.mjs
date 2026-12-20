@@ -122,6 +122,13 @@ export const READ_SAFE = new Set([
   'memory_project',
   'memory_find_similar',
   'memory_home',
+  // dsh-mnemon 0.5.x read-only surface. Write tools stay `exec` by default,
+  // so this only opens the lookups a read-mode turn legitimately needs.
+  'mnemon_recall',
+  'mnemon_document_search',
+  'mnemon_memory_bodies',
+  'mnemon_related',
+  'mnemon_status',
 
   // Schedules (reading them)
   'schedule_list',

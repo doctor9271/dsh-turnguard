@@ -244,7 +244,7 @@ test('the panel switches between panes instead of stacking every card', () => {
   // thing that quietly reverts the next time someone adds a card.
   assert.ok(SOURCE.includes("useState('scope')"), 'the pane selection must start on the mode pane');
   assert.ok(SOURCE.includes('const pane = (key, node) =>'), 'each card must be gated by the pane helper');
-  for (const key of ['scope', 'models', 'hosts', 'tools', 'ledger']) {
+  for (const key of ['scope', 'models', 'todo', 'hosts', 'tools', 'ledger']) {
     assert.ok(SOURCE.includes(`pane(\n            '${key}',`), `the ${key} card must be inside pane()`);
   }
   assert.equal(/\n\s{10}h\(\s*\n\s*'div',\s*\n\s*\{ className: 'tgCard' \}/.test(SOURCE), false, 'no card may sit outside a pane');
@@ -294,6 +294,36 @@ test('the composer learns whether its session is running before deciding', () =>
   assert.ok(/byId\?\.\[sessionId\]\?\.running === true/.test(body), 'must read the running flag for its own session');
 });
 
+test('the panel has a todo tab and reads its nudge on demand', () => {
+  // The nudge is opt-in: opening the panel to flip a mode never pays for the read,
+  // and a session change drops the previous conversation's step count.
+  assert.ok(SOURCE.includes("['todo', t('tabs.todo')"), 'the todo tab must be registered');
+  assert.ok(SOURCE.includes('getJson(`${API}/todo${query}`)'), 'the card must read the host todo view');
+  assert.ok(SOURCE.includes("if (tab === 'todo' && todo === null) readTodo()"), 'the read must be on demand');
+  assert.ok(SOURCE.includes('setTodo(null)'), 'a session change must drop the previous todo');
+});
+
+test('the todo card folds into a pill that turns red and expands into detail', () => {
+  const start = SOURCE.indexOf('function TodoCard(props)');
+  const body = SOURCE.slice(start, SOURCE.indexOf('function PanelPage', start));
+  assert.ok(body.includes("'data-alert': stale ? '1' : '0'"), 'the pill turns red when stale');
+  assert.ok(body.includes("className: 'tgTodoBar'"), 'a thin progress bar shows steps toward the interval');
+  assert.ok(body.includes("className: 'tgTodoDetail'"), 'the expanded view shows the detail');
+  assert.ok(body.includes("if (!open) return h('div', null, pill, bar)"), 'the folded state is a pill + bar');
+  assert.ok(SOURCE.includes('onToggle: () => setTodoOpen'), 'the pill must toggle open');
+});
+
+test('both dictionaries describe the todo card in full', () => {
+  const { react } = load();
+  const { ctx, localeRegistrations } = fakeCtx();
+  react.apply(ctx);
+  for (const entry of localeRegistrations) {
+    for (const key of ['tabs.todo', 'todo.heading', 'todo.steps', 'todo.interval', 'todo.readOnly']) {
+      assert.equal(typeof entry.dict[key], 'string', `${entry.id} lacks ${key}`);
+    }
+  }
+});
+
 test('the workspace row says the folder is shared, not the conversation', () => {
   // A workspace is keyed by folder, so two conversations open there are one entry in
   // the config. Without the note the panel invites the reading that the row is about
@@ -317,4 +347,53 @@ test('clearing the tool table takes two clicks and says how much it deletes', ()
   // The label carries the count, so the button never deletes an unknown quantity.
   assert.ok(/statedCount === 0 \? '' : ` \(\$\{statedCount\}\)`/.test(SOURCE), 'the label must show how many entries go');
   assert.ok(SOURCE.includes("'data-armed': clearArmed ? '1' : '0'"), 'the armed state must be visible');
+});
+
+test('the tool page folds by group, default collapsed, with per-group counts', () => {
+  // A plugin with 40 tools used to cost 40 rows and bury the rest of the page. The
+  // redesigned page folds by plugin group, built-in first, each head carrying the
+  // total and the decided/undecided split so a person can see the shape of a group
+  // without opening it.
+  assert.ok(SOURCE.includes("className: 'tgToolGroup'"), 'each group must be a foldable card');
+  assert.ok(SOURCE.includes("className: 'tgToolGroupHead'"), 'the group head must be a button');
+  assert.ok(SOURCE.includes("'data-open': open ? '1' : '0'"), 'the fold state must be visible');
+  assert.ok(SOURCE.includes("useState(() => new Set(['builtin']))"), 'built-in starts open, plugins collapsed');
+  assert.ok(SOURCE.includes("const groupNames = [...new Set(visibleRows.map((row) => row.group))]"), 'groups come from the rows');
+  assert.ok(SOURCE.includes("if (a === 'builtin') return -1"), 'built-in sorts first');
+  assert.ok(SOURCE.includes("fill(t('tools.undecided')"), 'the head shows the undecided count');
+  assert.ok(SOURCE.includes("fill(t('tools.decided')"), 'the head shows the decided count');
+});
+
+test('each tool row shows the shipped Chinese, the disk nature and the basis', () => {
+  // The row is a renderer of facts computed in toolcatalog.mjs. It must never invent
+  // a Chinese description (missing => an explicit label) and must show the disk
+  // nature so someone can tell a "reading" tick from a tool that writes to disk.
+  assert.ok(SOURCE.includes("className: 'tgToolZh'"), 'the Chinese description column exists');
+  assert.ok(SOURCE.includes("row.zh ?? t('tools.zhMissing')"), 'missing Chinese is labelled, not invented');
+  assert.ok(SOURCE.includes("className: 'tgDisk'"), 'the disk-nature chip exists');
+  assert.ok(SOURCE.includes("'data-disk': row.disk ?? 'unknown'"), 'unknown fails closed to acting');
+  assert.ok(SOURCE.includes("t(`tools.disk.${row.disk ?? 'unknown'}`)"), 'the chip has a label per disk nature');
+  assert.ok(SOURCE.includes("title: `${t('tools.basis')}: ${row.evidence ?? ''}`"), 'the basis is on hover');
+});
+
+test('applying proposals is scoped to one group as well as all of them', () => {
+  assert.ok(SOURCE.includes('const applyGroupProposals = useCallback('), 'a per-group apply exists');
+  assert.ok(SOURCE.includes("(tools?.rows ?? []).filter((row) => row.group === group)"), 'the per-group apply only touches that group');
+  assert.ok(SOURCE.includes('onClick: () => applyGroupProposals(group)'), 'the group head exposes it');
+  assert.ok(SOURCE.includes('const applyProposals = useCallback('), 'the apply-all still exists');
+  // Neither path may write on load: both are click callbacks only.
+  assert.equal(/useEffect\([^)]*applyGroupProposals/.test(SOURCE), false, 'group apply must never run on open');
+});
+
+test('both dictionaries describe the grouped tool page in full', () => {
+  const { react } = load();
+  const { ctx, localeRegistrations } = fakeCtx();
+  react.apply(ctx);
+  for (const entry of localeRegistrations) {
+    for (const key of ['tools.group.builtin', 'tools.decided', 'tools.undecided',
+      'tools.disk.write', 'tools.disk.readonly', 'tools.disk.unknown',
+      'tools.zhMissing', 'tools.basis', 'tools.applyGroup']) {
+      assert.equal(typeof entry.dict[key], 'string', `${entry.id} lacks ${key}`);
+    }
+  }
 });

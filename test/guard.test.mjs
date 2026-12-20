@@ -74,7 +74,7 @@ test('a long command is cut, and stays on one line', () => {
  */
 test('every rule the code can emit has a sentence in the table', () => {
   const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
-  const sources = ['gate.mjs', 'models.mjs', 'rules.mjs'].map(read).join('\n');
+  const sources = ['gate.mjs', 'models.mjs', 'rules.mjs', 'hardgate.mjs'].map(read).join('\n');
 
   const found = new Set();
   for (const match of sources.matchAll(/['"`]([a-z_]+:[a-z-]+)['"`]/gu)) found.add(match[1]);
@@ -89,7 +89,7 @@ test('every rule the code can emit has a sentence in the table', () => {
 
 test('the table has no sentences for rules nothing emits', () => {
   const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
-  const sources = ['gate.mjs', 'models.mjs', 'rules.mjs'].map(read).join('\n');
+  const sources = ['gate.mjs', 'models.mjs', 'rules.mjs', 'hardgate.mjs'].map(read).join('\n');
   const orphans = Object.keys(RULE_REASON)
     .filter((rule) => !sources.includes(`'${rule}'`) && !rule.startsWith('path:') && !rule.startsWith('tool:'))
     .sort();

@@ -12,7 +12,7 @@ import test from 'node:test';
 import { BUILTIN_TOOLS, classifyReason, classifyTool } from '../classify.mjs';
 import { defaultConfig, mergeConfig } from '../defaults.mjs';
 import { decide } from '../gate.mjs';
-import { catalogOf, proposeFor, ticksFromProposals } from '../toolcatalog.mjs';
+import { BUILTIN_GROUP, catalogOf, diskOf, groupOf, proposeFor, ticksFromProposals, zhOf } from '../toolcatalog.mjs';
 import { commandIn, looksLikePath, pathsInArgs } from '../tools.mjs';
 
 const TABLES = { classifyTool, classifyReason };
@@ -249,4 +249,83 @@ test('the list may lack a name without that name becoming readable', () => {
   assert.equal(classifyTool('some_tool_from_the_future'), 'exec');
   assert.equal(classifyReason('some_tool_from_the_future'), 'unclassified');
   assert.equal(call('some_tool_from_the_future', {}, 'read').allow, false);
+});
+
+test('dsh-mnemon 0.5.x read-only tools keep their read classification', () => {
+  // 2026-12-15 installed-version fix: the workspace copy had missed these five,
+  // which made read-mode turns refuse every mnemon lookup. This assertion keeps
+  // the baseline sync from being silently lost in a future re-sync.
+  const mnemonReads = [
+    'mnemon_recall',
+    'mnemon_document_search',
+    'mnemon_memory_bodies',
+    'mnemon_related',
+    'mnemon_status',
+  ];
+  for (const name of mnemonReads) {
+    assert.equal(classifyTool(name), 'read', `${name} must classify as read`);
+    assert.equal(classifyReason(name), 'read-safe', `${name} must be read-safe`);
+  }
+});
+
+// ------------------------------------------- the redesigned page's row facts
+
+test('groupOf splits MCP names into plugin groups, everything else into built-in', () => {
+  assert.equal(groupOf('mcp__craft__core_target_open'), 'craft');
+  assert.equal(groupOf('mcp__rea__open_binary'), 'rea');
+  assert.equal(groupOf('mcp__wincu__windows_computer_use_click'), 'wincu');
+  assert.equal(groupOf('read'), BUILTIN_GROUP);
+  assert.equal(groupOf('pwsh'), BUILTIN_GROUP);
+  assert.equal(groupOf('some_plain_tool'), BUILTIN_GROUP);
+  assert.equal(groupOf(''), BUILTIN_GROUP);
+  assert.equal(groupOf(null), BUILTIN_GROUP);
+  // A malformed MCP name must not create a junk group.
+  assert.equal(groupOf('mcp__nodouble'), BUILTIN_GROUP);
+});
+
+test('zhOf reports Chinese that was shipped, and nothing when there was none', () => {
+  assert.equal(zhOf('打开文件并读取内容'), '打开文件并读取内容');
+  assert.equal(zhOf('Read a file'), null);
+  assert.equal(zhOf(''), null);
+  assert.equal(zhOf(null), null);
+  // Mixed text that carries Chinese is still reported verbatim — no translation.
+  assert.equal(zhOf('Read 文件'), 'Read 文件');
+  // Trimmed, and capped so one verbose description cannot own the row.
+  assert.equal(zhOf('  打开文件  '), '打开文件');
+  assert.equal(zhOf('字'.repeat(300)).length, 240);
+});
+
+test('diskOf separates writers from readers and fails closed on silence', () => {
+  assert.equal(diskOf('write_file', 'Writes a file to disk'), 'write');
+  assert.equal(diskOf('edit', '修改文件内容'), 'write');
+  assert.equal(diskOf('mcp__craft__core_file_read', 'Read a file'), 'readonly');
+  assert.equal(diskOf('list_tools', '列出所有工具'), 'readonly');
+  // The word boundary keeps `target` from being heard as `get` — so a name whose
+  // only hint is "target" has no evidence and fails closed.
+  assert.equal(diskOf('target', 'Reads the target'), 'readonly'); // "Reads" gives the evidence
+  assert.equal(diskOf('target', 'Nondescript.'), 'unknown');      // "target" alone is not "get"
+  // No evidence at all is the fail-closed `unknown`, shown as "不确定按执行".
+  assert.equal(diskOf('zzz', 'Nondescript.'), 'unknown');
+  // A name that sounds like a reader but has a write argument still says write.
+  assert.equal(diskOf('viewer', 'Creates a saved view'), 'write');
+});
+
+test('catalog rows carry group, zh and disk so the panel never guesses at render', () => {
+  const rows = catalogOf(
+    [
+      { name: 'mcp__craft__core_file_write', description: '写入文件到磁盘', parameters: {} },
+      { name: 'read', description: 'Read a file', parameters: {} },
+    ],
+    defaultConfig(),
+    TABLES,
+  );
+  const byName = Object.fromEntries(rows.map((row) => [row.name, row]));
+  assert.equal(byName['mcp__craft__core_file_write'].group, 'craft');
+  assert.equal(byName['mcp__craft__core_file_write'].zh, '写入文件到磁盘');
+  assert.equal(byName['mcp__craft__core_file_write'].disk, 'write');
+  assert.equal(byName.read.group, BUILTIN_GROUP);
+  assert.equal(byName.read.zh, null);
+  assert.equal(byName.read.disk, 'readonly');
+  // The reason the proposal rests on is carried through, not hidden in the Host.
+  assert.equal(typeof byName.read.reason, 'string');
 });

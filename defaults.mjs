@@ -8,6 +8,7 @@
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { expandVars, pathKey } from './paths.mjs';
+import { TODO_DEFAULT_INTERVAL } from './todo.mjs';
 
 /**
  * Root of everything this plugin owns.
@@ -25,6 +26,7 @@ export const DATA_DIR =
 /** Where the two mutable files and the ledger live. */
 export const CONFIG_PATH = join(DATA_DIR, 'config.json');
 export const STATE_PATH = join(DATA_DIR, 'state.json');
+export const BUDGET_PATH = join(DATA_DIR, 'budget.json');
 export const AUDIT_PATH = join(DATA_DIR, 'audit.jsonl');
 export const LOG_PATH = join(DATA_DIR, 'plugin.log');
 
@@ -60,6 +62,42 @@ const agreesWithPortable = pathKey(expandVars(PORTABLE_HOME)) === pathKey(DSH_HO
 const DSH_ROOT = agreesWithPortable ? PORTABLE_HOME : DSH_HOME;
 /** The profile tree that `plugin_manager` writes into. */
 const PROFILE_ROOT = agreesWithPortable ? `${PORTABLE_HOME}\\profiles` : join(DSH_HOME, 'profiles');
+
+/** Preset names, weakest first. */
+export const BUDGET_PRESETS = /** @type {const} */ (['quick', 'standard', 'long']);
+/** Preset used when the owner has not picked one. */
+export const BUDGET_DEFAULT_PRESET = 'standard';
+/** Presets offered while the gate is read-only; exec/full offer all three. */
+export const READ_ONLY_PRESETS = /** @type {const} */ (['quick', 'standard']);
+/**
+ * Which presets a mode offers. `read` deliberately omits `long`: a consult/read
+ * turn that runs for forty minutes is the exact "不肯收口" failure the gate exists
+ * to stop. exec/full get all three. Kept here so the client and the config writer
+ * cannot disagree about what a person is allowed to pick.
+ */
+export const MODE_PRESETS = /** @type {const} */ ({
+  read: READ_ONLY_PRESETS,
+  exec: BUDGET_PRESETS,
+  full: BUDGET_PRESETS,
+});
+
+/**
+ * The three budget presets from 再开发文档 8.3. Times are seconds.
+ * These are the documented defaults; the panel may override each number.
+ */
+export function defaultBudgetConfig() {
+  return {
+    presets: {
+      quick: { totalSec: 180, firstDraftSec: 60, steps: 12, readonlyCap: 6, outputGoal: 1 },
+      standard: { totalSec: 600, firstDraftSec: 180, steps: 30, readonlyCap: 8, outputGoal: 1 },
+      long: { totalSec: 2400, firstDraftSec: 480, steps: 80, readonlyCap: 12, outputGoal: 1 },
+    },
+    defaultPreset: BUDGET_DEFAULT_PRESET,
+    // 8.4.1: a consult/read-only question with no first conclusion by this line
+    // denies the next tool call; in dryRun the denial is only recorded.
+    firstResponseSec: 120,
+  };
+}
 
 /**
  * The default configuration.
@@ -117,6 +155,10 @@ export function defaultConfig() {
     tools: {
       readonly: {},
     },
+    budget: defaultBudgetConfig(),
+    // Todo reminder: how many steps since the last `todo_write` before the panel
+    // says "已 N 步未更新". Observation only — the plugin never advances a todo.
+    todo: { interval: TODO_DEFAULT_INTERVAL },
   };
 }
 
@@ -156,8 +198,47 @@ export function mergeConfig(raw) {
     },
     limits: { ...base.limits, ...(raw.limits ?? {}) },
     tools: { readonly: statedNames(raw.tools?.readonly) },
+    budget: mergeBudget(raw.budget),
+    todo: { interval: positiveInt(raw.todo?.interval, TODO_DEFAULT_INTERVAL) },
     dryRun: raw.dryRun !== false,
   };
+}
+
+/**
+ * Fill a hand-edited budget config with defaults. An invalid number never becomes
+ * "unlimited": it falls back to the documented default, which is the fail-closed
+ * direction for a budget gate.
+ * @param raw - whatever `budget` held on disk.
+ */
+function mergeBudget(raw) {
+  const base = defaultBudgetConfig();
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const presets = {};
+  for (const name of BUDGET_PRESETS) {
+    presets[name] = mergePreset(base.presets[name], raw.presets?.[name]);
+  }
+  return {
+    presets,
+    defaultPreset: BUDGET_PRESETS.includes(raw.defaultPreset) ? raw.defaultPreset : base.defaultPreset,
+    firstResponseSec: positiveInt(raw.firstResponseSec, base.firstResponseSec),
+  };
+}
+
+/** One preset, with each bad number replaced by its default. */
+function mergePreset(base, raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { ...base };
+  return {
+    totalSec: positiveInt(raw.totalSec, base.totalSec),
+    firstDraftSec: positiveInt(raw.firstDraftSec, base.firstDraftSec),
+    steps: positiveInt(raw.steps, base.steps),
+    readonlyCap: positiveInt(raw.readonlyCap, base.readonlyCap),
+    outputGoal: positiveInt(raw.outputGoal, base.outputGoal),
+  };
+}
+
+/** A finite positive integer, or the fallback. */
+function positiveInt(value, fallback) {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
 /**

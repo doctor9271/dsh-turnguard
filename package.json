@@ -1,8 +1,8 @@
-{
+﻿{
   "name": "dsh-turnguard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "A three-position execution gate for DeepSeek Harness — read-only / execute / full, moved only by a person. Read-only refuses anything that writes to disk or spends money; full behaves as if the plugin were absent, except the switch and the paid providers stay locked.",
+  "description": "A three-position execution gate for DeepSeek Harness 鈥?read-only / execute / full, moved only by a person. Read-only refuses anything that writes to disk or spends money; full behaves as if the plugin were absent, except the switch and the paid providers stay locked.",
   "author": "doctor9271",
   "license": "MIT",
   "repository": {
@@ -21,10 +21,12 @@
     "index.js",
     "client.js",
     "audit.mjs",
+    "budget.mjs",
     "classify.mjs",
     "command.mjs",
     "defaults.mjs",
     "gate.mjs",
+    "hardgate.mjs",
     "http.mjs",
     "models.mjs",
     "paths.mjs",
@@ -36,6 +38,7 @@
     "snapshot.mjs",
     "store.mjs",
     "switch.mjs",
+    "todo.mjs",
     "toolcatalog.mjs",
     "tools.mjs",
     "cordis.patch.yml",

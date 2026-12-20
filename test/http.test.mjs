@@ -8,8 +8,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { BASE_PATH, changeMode, handle, hostAccepted, isLoopback, patchConfig, stateView } from '../http.mjs';
-import { defaultConfig, defaultState } from '../defaults.mjs';
+import { BASE_PATH, applyPreset, budgetView, changeMode, handle, hostAccepted, isLoopback, patchConfig, stateView, todoView } from '../http.mjs';
+import { defaultBudgetConfig, defaultConfig, defaultState } from '../defaults.mjs';
 
 /** A panel API over in-memory copies, so a test never writes to the real files. */
 function stub(overrides = {}) {
@@ -40,11 +40,27 @@ function stub(overrides = {}) {
       }),
       tools: async () => ({
         rows: [
-          { name: 'read', description: 'Read a file', stated: null, proposal: 'read', evidence: '', effective: 'read', source: 'read-safe' },
-          { name: 'pwsh', description: 'Run a command', stated: null, proposal: 'exec', evidence: '', effective: 'exec', source: 'unclassified' },
+          { name: 'read', description: 'Read a file', stated: null, proposal: 'read', evidence: '', effective: 'read', source: 'read-safe', group: 'builtin', zh: null, disk: 'readonly', reason: 'read-safe' },
+          { name: 'pwsh', description: 'Run a command', stated: null, proposal: 'exec', evidence: '', effective: 'exec', source: 'unclassified', group: 'builtin', zh: null, disk: 'write', reason: 'unclassified' },
         ],
         counts: { total: 2, read: 1, exec: 1, stated: 0, unknown: 1 },
+        groups: {
+          builtin: { total: 2, read: 1, exec: 1, stated: 0, unknown: 1 },
+        },
       }),
+      budget: (sessionId) => ({
+        session: sessionId,
+        preset: 'standard',
+        custom: false,
+        limits: { totalSec: 600, steps: 30, readonlyCap: 8, outputGoal: 1 },
+        remaining: { timeSec: 600, steps: 30, readonlySteps: 8, outputFiles: 1 },
+        used: { renewals: 0, violations: 0 },
+      }),
+      applyPreset: (sessionId, preset, custom, limits) => {
+        writes.push({ kind: 'preset', sessionId, preset, custom, limits });
+        return { session: sessionId, preset, custom, limits };
+      },
+      todo: (sessionId) => ({ session: sessionId, steps: 0, interval: 5, stale: false, updatedAt: 0 }),
     },
   };
 }
@@ -216,6 +232,169 @@ test('a limit nothing reads is reported instead of stored', () => {
   assert.equal(api.config().limits.sameHostCooldownSec, 45);
 });
 
+test('a budget patch stores valid numbers and reports bad ones without writing them', () => {
+  const { api, writes } = stub();
+  const result = patchConfig(api, {
+    budget: {
+      defaultPreset: 'long',
+      firstResponseSec: 90,
+      presets: {
+        quick: { totalSec: 240, steps: 20, readonlyCap: -1 },
+        bogus: { steps: 10 },
+      },
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.ok(result.body.changed.includes('budget.defaultPreset'));
+  assert.ok(result.body.changed.includes('budget.firstResponseSec'));
+  assert.ok(result.body.changed.includes('budget.presets.quick.totalSec'));
+  assert.ok(result.body.ignored.includes('budget.presets.quick.readonlyCap'), 'a negative cap must be ignored');
+  assert.ok(result.body.ignored.includes('budget.presets.bogus'), 'an unknown preset must be ignored');
+  const budget = writes.at(-1).next.budget;
+  assert.equal(budget.defaultPreset, 'long');
+  assert.equal(budget.firstResponseSec, 90);
+  assert.equal(budget.presets.quick.totalSec, 240);
+  assert.equal(budget.presets.quick.steps, 20);
+  assert.equal(budget.presets.quick.readonlyCap, 6, 'the ignored field keeps its old value');
+  assert.equal('bogus' in budget.presets, false);
+});
+
+test('a bad default preset is reported, not stored', () => {
+  const { api } = stub();
+  // A patch whose every field is ignored has no writable field, so the shared
+  // "nothing to write" answer (400) applies. The ignored list is what matters.
+  const result = patchConfig(api, { budget: { defaultPreset: 'forever' } });
+  assert.equal(result.status, 400);
+  assert.ok(result.body.ignored.includes('budget.defaultPreset'));
+  assert.equal(api.config().budget.defaultPreset, 'standard');
+});
+
+test('the budget view raises a red alert only for a spent limit still in use', () => {
+  const { api } = stub();
+  const data = api.budget('s1');
+  const view = budgetView(api, { session: 's1' });
+  assert.equal(view.ok, true);
+  assert.deepEqual(view.alerts, [], 'a fresh budget has no alerts');
+  api.budget = () => ({
+    ...data,
+    limits: { totalSec: 600, steps: 30, readonlyCap: 0, outputGoal: 1 },
+    remaining: { timeSec: 0, steps: 12, readonlySteps: 0, outputFiles: 1 },
+  });
+  const drained = budgetView(api, { session: 's1' });
+  assert.deepEqual(drained.alerts, ['timeSec'], 'time at 0 alerts, a cap of 0 does not');
+});
+
+test('the budget route is read-only and answers its method check', async () => {
+  const { api, writes } = stub();
+  const result = await handle({ method: 'GET', path: `${BASE_PATH}/budget`, query: { session: 's1' } }, api);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+  assert.equal(result.body.session, 's1');
+  assert.equal((await handle({ method: 'POST', path: `${BASE_PATH}/budget` }, api)).status, 405);
+  assert.equal(writes.length, 0, 'reading the budget must never write anything');
+});
+
+test('the todo view normalises the host observation and fails closed toward fresh', () => {
+  const { api } = stub();
+  const view = todoView(api, { session: 's1' });
+  assert.equal(view.ok, true);
+  assert.equal(view.session, 's1');
+  assert.equal(view.steps, 0);
+  assert.equal(view.interval, 5);
+  assert.equal(view.stale, false);
+  // A stale host reply must come through as stale, carrying its step count.
+  api.todo = () => ({ session: 's1', steps: 6, interval: 5, stale: true });
+  const stale = todoView(api, { session: 's1' });
+  assert.equal(stale.stale, true);
+  assert.equal(stale.steps, 6);
+});
+
+test('the todo route is read-only and answers its method check', async () => {
+  const { api, writes } = stub();
+  const result = await handle({ method: 'GET', path: `${BASE_PATH}/todo`, query: { session: 's1' } }, api);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+  assert.equal(result.body.session, 's1');
+  assert.equal((await handle({ method: 'POST', path: `${BASE_PATH}/todo` }, api)).status, 405);
+  assert.equal(writes.length, 0, 'reading the todo nudge must never write anything');
+});
+
+test('the budget view carries the mode, its presets and the presets this mode offers', () => {
+  const { api } = stub();
+  const view = budgetView(api, { session: 's1' });
+  // The default global mode is read, so `long` is deliberately not offered — a
+  // client that renders from this list can never offer a forty-minute consult.
+  assert.equal(view.mode, 'read');
+  assert.deepEqual(view.offered, ['quick', 'standard']);
+  assert.deepEqual(Object.keys(view.presets), ['quick', 'standard', 'long']);
+  assert.equal(view.presets.standard.totalSec, 600);
+});
+
+test('an exec-mode budget view offers all three presets', () => {
+  const { api } = stub({ config: { mode: { global: 'exec', workspaces: {} } } });
+  const view = budgetView(api, { session: 's1' });
+  assert.equal(view.mode, 'exec');
+  assert.deepEqual(view.offered, ['quick', 'standard', 'long']);
+});
+
+test('a preset write restores documented defaults and marks the record custom', () => {
+  const { api, writes } = stub();
+  const result = applyPreset(api, { session: 's1', mode: 'exec', preset: 'long', custom: false });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+  assert.equal(result.body.preset, 'long');
+  assert.equal(result.body.custom, false);
+  assert.deepEqual(result.body.ignored, []);
+  const write = writes.at(-1);
+  assert.equal(write.kind, 'preset');
+  assert.equal(write.custom, false, 'a plain preset pick ignores any numbers');
+  assert.deepEqual(write.limits, {});
+});
+
+test('a custom preset write keeps valid numbers and reports bad ones', () => {
+  const { api, writes } = stub();
+  const result = applyPreset(api, {
+    session: 's1',
+    mode: 'exec',
+    preset: 'standard',
+    custom: true,
+    limits: { totalSec: '240', steps: -3, outputGoal: 2, bogus: 9 },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.custom, true);
+  assert.deepEqual(result.body.ignored, ['limits.steps']);
+  const write = writes.at(-1);
+  assert.deepEqual(write.limits, { totalSec: 240, outputGoal: 2 }, 'string numbers parse; bad ones are dropped');
+  assert.equal('bogus' in write.limits, false, 'a field nobody reads is not stored');
+});
+
+test('read mode refuses the long preset instead of silently downgrading', () => {
+  const { api, writes } = stub();
+  const result = applyPreset(api, { session: 's1', mode: 'read', preset: 'long', custom: false });
+  assert.equal(result.status, 400);
+  assert.equal(result.body.ok, false);
+  assert.match(result.body.message, /read 档不提供 long/);
+  assert.equal(writes.length, 0, 'a refused write must not touch the record');
+});
+
+test('preset writes reject a missing session and an unknown preset name', () => {
+  const { api, writes } = stub();
+  assert.equal(applyPreset(api, { mode: 'exec', preset: 'quick' }).status, 400);
+  assert.equal(applyPreset(api, { session: 's1', mode: 'exec', preset: 'forever' }).status, 400);
+  assert.equal(applyPreset(api, { session: 's1', mode: 'sideways', preset: 'quick' }).status, 400);
+  assert.equal(writes.length, 0);
+});
+
+test('the preset route is POST-only', async () => {
+  const { api } = stub();
+  assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/preset` }, api)).status, 405);
+  const result = await handle(
+    { method: 'POST', path: `${BASE_PATH}/preset`, body: { session: 's1', mode: 'exec', preset: 'quick' } },
+    api,
+  );
+  assert.equal(result.status, 200);
+});
+
 test('the three path lists cannot be written from the panel', () => {
   const { api, writes } = stub();
   const result = patchConfig(api, { paths: { vault: [] } });
@@ -237,6 +416,7 @@ test('the routes answer and the methods are enforced', async () => {
   assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/mode` }, api)).status, 405);
   assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/catalog` }, api)).status, 200);
   assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/config` }, api)).status, 200);
+  assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/budget` }, api)).status, 200);
   assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/ledger` }, api)).status, 200);
   assert.equal((await handle({ method: 'POST', path: `${BASE_PATH}/ledger` }, api)).status, 405);
   assert.equal((await handle({ method: 'GET', path: `${BASE_PATH}/tools` }, api)).status, 200);
@@ -251,6 +431,9 @@ test('the tool list is served read-only, with its counts', async () => {
   assert.equal(result.body.ok, true);
   assert.equal(result.body.rows.length, 2);
   assert.equal(result.body.counts.total, 2);
+  assert.deepEqual(result.body.groups.builtin, { total: 2, read: 1, exec: 1, stated: 0, unknown: 1 }, 'the group counts must survive the route');
+  assert.equal(result.body.rows[0].disk, 'readonly', 'the disk nature must survive the route');
+  assert.equal(result.body.rows[0].group, 'builtin', 'the group must survive the route');
   assert.equal(writes.length, 0, 'reading the tool list must never write anything');
 });
 

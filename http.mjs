@@ -14,6 +14,8 @@
 import { resolveMode, withWorkspaceMode, workspaceEntry, workspaceKey } from './scope.mjs';
 import { hasAnyEntry } from './models.mjs';
 import { applySwitch, viewOf } from './switch.mjs';
+import { BUDGET_PRESETS, MODE_PRESETS, defaultBudgetConfig } from './defaults.mjs';
+import { BUDGET_FIELDS } from './budget.mjs';
 
 /** Everything the panel talks to. */
 export const BASE_PATH = '/dsh-turnguard/api';
@@ -148,6 +150,115 @@ export function stateView(api, query) {
 }
 
 /**
+ * The budget picture the panel renders.
+ *
+ * The record itself is normalised by the plugin's `budget()` outlet, so this layer
+ * never guesses at a missing or malformed record — it only turns the remaining
+ * headroom into the alerts a person needs to see. An alert is a limit that is still
+ * configured (> 0) but has run out (remaining === 0): the next tool call of that
+ * kind is exactly what the gate refuses. A limit of 0 is "not in use", not "used
+ * up", and must not raise a red bar.
+ *
+ * @param api - see {@link panelApi}.
+ * @param query - `{ session }` from the URL.
+ */
+export function budgetView(api, query) {
+  const sessionId = String(query?.session ?? '');
+  const data = api.budget(sessionId);
+  const limits = data?.limits ?? {};
+  const remaining = data?.remaining ?? {};
+  const alerts = [];
+  if (Number(limits.totalSec) > 0 && Number(remaining.timeSec) === 0) alerts.push('timeSec');
+  if (Number(limits.steps) > 0 && Number(remaining.steps) === 0) alerts.push('steps');
+  if (Number(limits.readonlyCap) > 0 && Number(remaining.readonlySteps) === 0) alerts.push('readonlySteps');
+  if (Number(limits.outputGoal) > 0 && Number(remaining.outputFiles) === 0) alerts.push('outputFiles');
+  // The second level of the switch needs three facts the budget record alone does
+  // not carry: which mode is in force (decides which presets are offered), the
+  // documented numbers for each preset (to restore defaults), and the list this mode
+  // offers. Sending them here keeps the client a pure renderer — it never re-derives
+  // "read has no long preset" and so cannot disagree with the gate.
+  const config = api.config();
+  const resolved = resolveMode(api.state(), config, sessionId, String(query?.cwd ?? ''));
+  const mode = resolved.mode;
+  return {
+    ok: true,
+    session: sessionId,
+    ...data,
+    alerts,
+    mode,
+    presets: config.budget?.presets ?? defaultBudgetConfig().presets,
+    offered: MODE_PRESETS[mode] ?? [],
+  };
+}
+
+/**
+ * The todo reminder view. Thin pass-through: the observation itself lives in the
+ * plugin's in-memory state, and this only normalises it for the panel. Read-only —
+ * there is deliberately no route that writes a todo or its counter.
+ *
+ * @param api - see {@link panelApi}.
+ * @param query - `{ session }` from the URL.
+ */
+export function todoView(api, query) {
+  const sessionId = String(query?.session ?? '');
+  const data = api.todo(sessionId);
+  return {
+    ok: true,
+    session: sessionId,
+    steps: Number(data?.steps ?? 0),
+    interval: Number(data?.interval ?? 0),
+    stale: data?.stale === true,
+  };
+}
+
+/**
+ * The second level of the switch: a preset chosen under a mode.
+ *
+ * Two rules keep this write honest:
+ *   1. the preset must be one that mode offers — `read` never gets `long`, because a
+ *      forty-minute consult is the failure the gate exists to stop. A request that
+ *      names `long` under `read` is refused, not silently downgraded.
+ *   2. every number is checked as a positive integer; a bad one is reported as
+ *      ignored and the preset default stands. A string "60" must never become a
+ *      different limit than the one shown in the panel.
+ *
+ * When `custom` is false the five numbers are ignored entirely and the preset's
+ * documented defaults are written — this is the "点预设恢复默认" behaviour.
+ *
+ * @param api - see {@link panelApi}.
+ * @param body - `{ session, mode, preset, custom?, limits? }`.
+ */
+export function applyPreset(api, body) {
+  const sessionId = String(body?.session ?? '');
+  if (sessionId === '') return { status: 400, body: { ok: false, message: '选预设要带对话 id。' } };
+  const mode = String(body?.mode ?? '');
+  const offered = MODE_PRESETS[mode];
+  if (offered === undefined) return { status: 400, body: { ok: false, message: '档位只能是 read、exec 或 full。' } };
+  const preset = String(body?.preset ?? '');
+  if (!BUDGET_PRESETS.includes(preset)) {
+    return { status: 400, body: { ok: false, message: '预设只能是 quick、standard 或 long。' } };
+  }
+  if (!offered.includes(preset)) {
+    return { status: 400, body: { ok: false, message: `${mode} 档不提供 ${preset} 预设。` } };
+  }
+
+  const custom = body?.custom === true;
+  const ignored = [];
+  const limits = {};
+  if (custom) {
+    for (const field of BUDGET_FIELDS) {
+      if (body?.limits?.[field] === undefined) continue;
+      const value = Number(body.limits[field]);
+      if (Number.isFinite(value) && value > 0) limits[field] = Math.floor(value);
+      else ignored.push(`limits.${field}`);
+    }
+  }
+
+  const view = api.applyPreset(sessionId, preset, custom, limits);
+  return { status: 200, body: { ok: true, session: sessionId, mode, preset, custom, ...view, ignored } };
+}
+
+/**
  * Change one level.
  *
  * The reply describes what happened, not what was asked: a change made mid-turn
@@ -210,7 +321,7 @@ export function changeMode(api, body) {
  * a panel that can rewrite the lock is a panel that can pick it.
  *
  * @param api - see {@link panelApi}.
- * @param patch - `{ models?, hosts?, limits?, dryRun? }`.
+ * @param patch - `{ models?, hosts?, limits?, budget?, dryRun? }`.
  */
 export function patchConfig(api, patch) {
   const config = api.config();
@@ -282,6 +393,56 @@ export function patchConfig(api, patch) {
     }
   }
 
+  if (patch?.budget !== undefined) {
+    // The budget is the one setting that can *tighten* the gate, so every number is
+    // checked as a positive integer and every preset name is checked against the
+    // three known ones. A bad value is reported as ignored, never stored: a string
+    // "60" or a negative would read as a different limit than the one shown here.
+    const budget = { ...(config.budget ?? defaultBudgetConfig()) };
+    const presets = { ...(budget.presets ?? {}) };
+    let presetChanged = false;
+    if (patch.budget.defaultPreset !== undefined) {
+      if (BUDGET_PRESETS.includes(patch.budget.defaultPreset)) {
+        budget.defaultPreset = patch.budget.defaultPreset;
+        changed.push('budget.defaultPreset');
+      } else ignored.push('budget.defaultPreset');
+    }
+    if (patch.budget.firstResponseSec !== undefined) {
+      const value = Number(patch.budget.firstResponseSec);
+      if (Number.isFinite(value) && value > 0) {
+        budget.firstResponseSec = Math.floor(value);
+        changed.push('budget.firstResponseSec');
+      } else ignored.push('budget.firstResponseSec');
+    }
+    const BUDGET_FIELDS = ['totalSec', 'firstDraftSec', 'steps', 'readonlyCap', 'outputGoal'];
+    // A preset name that is not one of the three is reported, never stored: a typo
+    // like `budget.presets.forever` must not look like a setting that took effect.
+    for (const name of Object.keys(patch.budget.presets ?? {})) {
+      if (!BUDGET_PRESETS.includes(name)) ignored.push(`budget.presets.${name}`);
+    }
+    for (const name of BUDGET_PRESETS) {
+      const raw = patch.budget.presets?.[name];
+      if (raw === undefined) continue;
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        ignored.push(`budget.presets.${name}`);
+        continue;
+      }
+      const merged = { ...(presets[name] ?? {}) };
+      for (const field of BUDGET_FIELDS) {
+        if (raw[field] === undefined) continue;
+        const value = Number(raw[field]);
+        if (Number.isFinite(value) && value > 0) {
+          merged[field] = Math.floor(value);
+          changed.push(`budget.presets.${name}.${field}`);
+        } else ignored.push(`budget.presets.${name}.${field}`);
+      }
+      presets[name] = merged;
+      presetChanged = true;
+    }
+    if (presetChanged) budget.presets = presets;
+    next.budget = budget;
+  }
+
   if (patch?.paths !== undefined) ignored.push('paths');
 
   if (patch?.tools !== undefined) {
@@ -344,9 +505,24 @@ export async function handle(request, api) {
     return { status: 200, body: stateView(api, request?.query) };
   }
 
+  if (path === `${BASE_PATH}/budget`) {
+    if (method !== 'GET') return { status: 405, body: { ok: false, message: '这个地址只接受 GET。' } };
+    return { status: 200, body: budgetView(api, request?.query) };
+  }
+
+  if (path === `${BASE_PATH}/todo`) {
+    if (method !== 'GET') return { status: 405, body: { ok: false, message: '这个地址只接受 GET。' } };
+    return { status: 200, body: todoView(api, request?.query) };
+  }
+
   if (path === `${BASE_PATH}/mode`) {
     if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 POST。' } };
     return changeMode(api, request?.body);
+  }
+
+  if (path === `${BASE_PATH}/preset`) {
+    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 POST。' } };
+    return applyPreset(api, request?.body);
   }
 
   if (path === `${BASE_PATH}/catalog`) {

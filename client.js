@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
 
       'tabs.scope': '档位',
       'tabs.models': '模型',
+      'tabs.todo': '清单提醒',
       'tabs.hosts': '域名与限额',
       'tabs.ledger': '账本',
 
@@ -130,6 +131,15 @@ window.__ModuleLoader__.load({
       'tools.cleared': '已清空 {n} 条手定分类',
       'tools.clearNone': '没有手定的分类',
       'tools.preset': '内置 {n} 个',
+      'tools.group.builtin': '内置工具',
+      'tools.decided': '已定 {n}',
+      'tools.undecided': '未定 {n}',
+      'tools.disk.write': '改磁盘',
+      'tools.disk.readonly': '不改磁盘',
+      'tools.disk.unknown': '不确定按执行',
+      'tools.zhMissing': '插件未提供中文说明',
+      'tools.basis': '依据',
+      'tools.applyGroup': '本组采用建议',
 
       'limits.heading': '限速与扫描',
       'limits.cooldown': '同一地址冷却（秒）',
@@ -143,6 +153,15 @@ window.__ModuleLoader__.load({
       'dryrun.off': '已启用',
       'dryrun.liveBody': '现在是真拦：命中规则的调用直接拒绝，不写盘、不发请求。想先看几天账本再收，就点右边退回观察。',
       'dryrun.pause': '退回观察',
+
+      'todo.heading': '清单提醒',
+      'todo.hint': '这里只数「距上次更新清单过了几步」，不会替你推进任何待办。清单该不该更新，还是你说了算。',
+      'todo.noSession': '这个对话还没就绪，等一会儿再看。',
+      'todo.steps': '已 {n} 步未更新',
+      'todo.fresh': '清单是新的',
+      'todo.interval': '提醒阈值：每 {n} 步',
+      'todo.updatedAt': '上次更新：{t}',
+      'todo.readOnly': '只观察，不推进；验收仍看文件、测试、账本。',
 
       'toast.saved': '已保存',
       'toast.ignored': '这些字段没写进去：{fields}',
@@ -171,6 +190,7 @@ window.__ModuleLoader__.load({
 
       'tabs.scope': 'Mode',
       'tabs.models': 'Models',
+      'tabs.todo': 'Todo nudge',
       'tabs.hosts': 'Domains & limits',
       'tabs.ledger': 'Ledger',
 
@@ -239,6 +259,15 @@ window.__ModuleLoader__.load({
       'tools.cleared': 'Cleared {n} hand-made entries',
       'tools.clearNone': 'Nothing was set by hand',
       'tools.preset': '{n} built in',
+      'tools.group.builtin': 'Built-in tools',
+      'tools.decided': '{n} decided',
+      'tools.undecided': '{n} undecided',
+      'tools.disk.write': 'writes disk',
+      'tools.disk.readonly': 'read-only',
+      'tools.disk.unknown': 'unknown — treated as acting',
+      'tools.zhMissing': 'No Chinese description provided',
+      'tools.basis': 'basis',
+      'tools.applyGroup': 'Apply group proposals',
 
       'limits.heading': 'Rate and scanning',
       'limits.cooldown': 'Per-host cooldown (s)',
@@ -252,6 +281,15 @@ window.__ModuleLoader__.load({
       'dryrun.off': 'On',
       'dryrun.liveBody': 'Refusals are real now: a call that trips a rule is denied, nothing is written or sent. Step back to watching if you want a few more days of ledger first.',
       'dryrun.pause': 'Back to watching',
+
+      'todo.heading': 'Todo nudge',
+      'todo.hint': 'This only counts "how many steps since the list was last updated". It never advances a todo for you. Whether the list needs updating is still your call.',
+      'todo.noSession': 'This conversation is not ready yet. Check back shortly.',
+      'todo.steps': '{n} steps without an update',
+      'todo.fresh': 'List is fresh',
+      'todo.interval': 'Nudge every {n} steps',
+      'todo.updatedAt': 'Last updated: {t}',
+      'todo.readOnly': 'Observe only, never advance; acceptance still rests on files, tests and the ledger.',
 
       'toast.saved': 'Saved',
       'toast.ignored': 'Not written: {fields}',
@@ -470,13 +508,26 @@ window.__ModuleLoader__.load({
 /* A tool row is read left to right: what it is called, whether a person set this,
    what it is, and then the two answers. The name column is the only one that grows,
    because tool names are the only unbounded thing on the line. */
-.tgToolRow { display: grid; grid-template-columns: minmax(120px, 1fr) auto 62px auto;
-  gap: 2px 10px; align-items: center; padding: 4px 0;
+.tgToolRow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 4px 0;
   border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 11.5px; }
 .tgToolRow:hover { background: var(--dsw-alias-bg-layer-1); }
 .tgToolName { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 130px; min-width: 110px; }
 .tgToolWhy { color: var(--dsw-alias-label-secondary); }
+.tgToolGroup { border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
+  margin: 8px 0; overflow: hidden; }
+.tgToolGroupHead { display: flex; align-items: center; gap: 8px; width: 100%;
+  appearance: none; border: 0; cursor: pointer; padding: 6px 10px; font: inherit;
+  background: var(--dsw-alias-bg-layer-1); text-align: left; }
+.tgToolGroupName { font-weight: 600; }
+.tgToolGroupCount { color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.tgToolGroupBody { padding: 4px 10px; }
+.tgToolZh { color: var(--dsw-alias-label-secondary); font-size: 11px; flex: 1 1 150px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tgDisk { font-size: 10px; padding: 1px 6px; border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1); white-space: nowrap; }
+.tgDisk[data-disk='write'] { color: var(--dsw-alias-state-warn-primary); }
+.tgDisk[data-disk='unknown'] { color: var(--dsw-alias-state-warn-primary); }
 .tgSeg { display: inline-flex; border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 7px; overflow: hidden; }
 .tgSegBtn { appearance: none; font: inherit; font-size: 11px; padding: 2px 8px; cursor: pointer;
@@ -505,6 +556,28 @@ window.__ModuleLoader__.load({
 .tgLiveTitle { font-size: 12px; font-weight: 600; color: var(--dsw-alias-state-success-primary); }
 .tgErr { font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 .tgToast { font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+
+.tgBudgetAlert { margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+
+/* Todo nudge: a short folded label that turns red once the list is stale, with a
+   thin progress bar towards the interval and an expanded detail. The card only
+   observes tool calls — it never advances a todo. */
+.tgTodoPill { appearance: none; font: inherit; font-size: 11.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px;
+  border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); }
+.tgTodoPill:hover { border-color: var(--dsw-alias-border-l2); }
+.tgTodoPill[data-alert='1'] { border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary); font-weight: 600; }
+.tgTodoBar { height: 6px; border-radius: 3px; background: var(--dsw-alias-bg-layer-2);
+  overflow: hidden; margin-top: 8px; }
+.tgTodoFill { height: 100%; background: var(--dsw-alias-state-success-primary); }
+.tgTodoFill[data-alert='1'] { background: var(--dsw-alias-state-error-primary); }
+.tgTodoDetail { margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2);
+  font-size: 11.5px; color: var(--dsw-alias-label-secondary);
+  display: flex; flex-direction: column; gap: 4px; }
 `;
 
     // ---------------------------------------------------------------------------
@@ -540,8 +613,8 @@ window.__ModuleLoader__.load({
       const load = useCallback(async () => {
         if (sessionId === '') return;
         try {
-          const body = await getJson(`${API}/state?session=${encodeURIComponent(sessionId)}`);
-          setView(body);
+          const query = `session=${encodeURIComponent(sessionId)}`;
+          setView(await getJson(`${API}/state?${query}`));
         } catch (problem) {
           setError(String(problem?.message ?? problem));
         }
@@ -590,6 +663,9 @@ window.__ModuleLoader__.load({
         [sessionId, running, load, say, t],
       );
 
+      // Read the current mode from the same store the panel asks. Declaring this before
+      // the first render that reads it matters: leaving a `const` below its use is a
+      // temporal dead zone that crashes the switch and makes it vanish from the composer.
       const current = view?.session?.mode ?? view?.effective ?? '';
       const pending = view?.session?.pending ?? null;
 
@@ -665,6 +741,57 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function TodoCard(props) {
+      const { t, todo, open, onToggle } = props;
+      if (todo === null) return h('div', { className: 'tgEmpty' }, t('common.loading'));
+
+      const steps = Number(todo.steps ?? 0);
+      const interval = Number(todo.interval ?? 0);
+      const stale = todo.stale === true;
+      const fraction = interval > 0 ? Math.max(0, Math.min(1, steps / interval)) : 0;
+      const stamp = Number.isFinite(todo.updatedAt) && todo.updatedAt > 0
+        ? new Date(todo.updatedAt).toLocaleString()
+        : '';
+
+      const pill = h(
+        'button',
+        {
+          className: 'tgTodoPill',
+          type: 'button',
+          'data-alert': stale ? '1' : '0',
+          onClick: onToggle,
+          title: t('todo.heading'),
+        },
+        stale ? h('b', null, fill(t('todo.steps'), { n: String(steps) })) : h('span', null, t('todo.fresh')),
+        h('span', null, fill(t('todo.interval'), { n: String(interval) })),
+        h('span', null, open ? '▲' : '▼'),
+      );
+
+      const bar = h(
+        'div',
+        { className: 'tgTodoBar' },
+        h('div', { className: 'tgTodoFill', 'data-alert': stale ? '1' : '0', style: { width: `${fraction * 100}%` } }),
+      );
+
+      if (!open) return h('div', null, pill, bar);
+
+      return h(
+        'div',
+        null,
+        pill,
+        stale ? h('div', { className: 'tgBudgetAlert' }, fill(t('todo.steps'), { n: String(steps) })) : null,
+        bar,
+        h(
+          'div',
+          { className: 'tgTodoDetail' },
+          h('div', null, stale ? fill(t('todo.steps'), { n: String(steps) }) : t('todo.fresh')),
+          h('div', null, fill(t('todo.interval'), { n: String(interval) })),
+          stamp === '' ? null : h('div', null, fill(t('todo.updatedAt'), { t: stamp })),
+          h('div', null, t('todo.readOnly')),
+        ),
+      );
+    }
+
     function PanelPage(props) {
       const t = typeof props.t === 'function' ? props.t : (key) => key;
       const useList = typeof props.useSessions === 'function' ? props.useSessions : useNothing;
@@ -701,6 +828,15 @@ window.__ModuleLoader__.load({
       const [tools, setTools] = useState(null);
       const [toolsBusy, setToolsBusy] = useState(false);
       const [onlyUnknown, setOnlyUnknown] = useState(false);
+      // Which groups are open in the redesigned tool page. Default collapsed: a
+      // plugin with 40 tools costs one row until a person opens it. The built-in
+      // group starts open because those are the ones a person asks about first.
+      const [openGroups, setOpenGroups] = useState(() => new Set(['builtin']));
+      // The todo nudge is an on-demand read: it answers a question you only ask
+      // while looking at its pane. The counter is in-memory on the host, so this
+      // read is cheap and never advances a todo.
+      const [todo, setTodo] = useState(null);
+      const [todoOpen, setTodoOpen] = useState(false);
       // Clearing is a two-click action, and the second click has to happen soon
       // enough that the first one still means what it meant. A single-click clear on
       // a table of 200 rows is one stray tap away from deleting an afternoon of
@@ -810,6 +946,26 @@ window.__ModuleLoader__.load({
         if (tab === 'tools' && tools === null) readTools();
       }, [tab, tools, readTools]);
 
+      const readTodo = useCallback(async () => {
+        try {
+          const query = sessionId === '' ? '' : `?session=${encodeURIComponent(sessionId)}`;
+          setTodo(await getJson(`${API}/todo${query}`));
+        } catch (problem) {
+          setTodo({ steps: 0, interval: 0, stale: false, error: String(problem?.message ?? problem) });
+        }
+      }, [sessionId]);
+
+      // Fetch on first visit to the tab, and forget the answer when the session
+      // changes: the counter belongs to one conversation, so a previous session's
+      // "已 N 步未更新" must never show under a new one.
+      useEffect(() => {
+        if (tab === 'todo' && todo === null) readTodo();
+      }, [tab, todo, readTodo]);
+
+      useEffect(() => {
+        setTodo(null);
+      }, [sessionId]);
+
       // One tool, one answer. The whole point of storing a name rather than a prefix is
       // that a person can say "this one reads" about one thing and mean it.
       //
@@ -899,6 +1055,27 @@ window.__ModuleLoader__.load({
         setTools(null);
       }, [config, saveConfig, say, t, tools]);
 
+      // One group at a time. Same rule as apply-all — proposals are a starting
+      // point, only confident ones, and a person's existing ticks always win —
+      // but scoped to the group a person just opened so the blast radius is clear.
+      const applyGroupProposals = useCallback(async (group) => {
+        const rows = (tools?.rows ?? []).filter((row) => row.group === group);
+        const readonly = { ...(config?.tools?.readonly ?? {}) };
+        let added = 0;
+        for (const row of rows) {
+          if (row.proposal === null || row.stated !== null) continue;
+          readonly[row.name] = row.proposal;
+          added += 1;
+        }
+        if (added === 0) {
+          say(t('tools.noProposals'));
+          return;
+        }
+        await saveConfig({ tools: { readonly } });
+        say(fill(t('tools.applied'), { n: added }));
+        setTools(null);
+      }, [config, saveConfig, say, t, tools]);
+
       // Clearing, in two clicks. The first click only arms the button (and disarms
       // itself after a few seconds); the second one, while armed, sends the empty
       // object the Host reads as "forget every exception".
@@ -957,6 +1134,7 @@ window.__ModuleLoader__.load({
       const tabs = [
         ['scope', t('tabs.scope'), ''],
         ['models', t('tabs.models'), allowed.length === 0 ? '' : String(allowed.length)],
+        ['todo', t('tabs.todo'), todo?.stale === true ? '!' : ''],
         ['hosts', t('tabs.hosts'), ''],
         ['tools', t('tabs.tools'), ''],
         ['ledger', t('tabs.ledger'), ''],
@@ -1271,6 +1449,27 @@ window.__ModuleLoader__.load({
             ),
           ),
 
+          // Todo nudge --------------------------------------------------------
+          pane(
+            'todo',
+            h(
+              'div',
+              { className: 'tgCard' },
+              h('div', { className: 'tgCardHead' }, h('div', { className: 'tgH' }, t('todo.heading'))),
+              h('div', { className: 'tgHint', style: { marginBottom: '6px' } }, t('todo.hint')),
+              sessionId === ''
+                ? h('div', { className: 'tgEmpty' }, t('todo.noSession'))
+                : typeof todo?.error === 'string'
+                  ? h('div', { className: 'tgErr' }, todo.error)
+                  : h(TodoCard, {
+                      t,
+                      todo,
+                      open: todoOpen,
+                      onToggle: () => setTodoOpen((previous) => !previous),
+                    }),
+            ),
+          ),
+
           // Hosts -------------------------------------------------------------
           pane(
             'hosts',
@@ -1421,49 +1620,116 @@ window.__ModuleLoader__.load({
                       h(
                         'div',
                         { className: 'tgLedger' },
-                        (onlyUnknown ? tools.rows.filter((row) => row.stated === null) : tools.rows).map((row) =>
-                          h(
-                            'div',
-                            { className: 'tgToolRow', key: row.name },
-                            h('span', { className: 'tgToolName', title: row.description }, row.name),
-                            h(
-                              'span',
-                              { className: 'tgBadge', title: row.evidence },
-                              row.stated !== null ? t('tools.stated') : row.proposal === null ? t('tools.noEvidence') : t('tools.proposed'),
-                            ),
-                            h(
-                              'span',
-                              { className: 'tgToolWhy' },
-                              row.stated !== null ? `${row.stated}` : row.proposal === null ? t('tools.unknown') : String(row.proposal),
-                            ),
-                            h(
-                              'span',
-                              { className: 'tgSeg' },
+                        (() => {
+                          const visibleRows = onlyUnknown ? tools.rows.filter((row) => row.stated === null) : tools.rows;
+                          const groupNames = [...new Set(visibleRows.map((row) => row.group))];
+                          // Built-in first, then plugin groups by name.
+                          groupNames.sort((a, b) => {
+                            if (a === 'builtin') return -1;
+                            if (b === 'builtin') return 1;
+                            return a.localeCompare(b);
+                          });
+                          if (groupNames.length === 0) return h('div', { className: 'tgEmpty' }, t('tools.empty'));
+                          return groupNames.map((group) => {
+                            const rows = visibleRows.filter((row) => row.group === group);
+                            const stats = tools.groups?.[group] ?? {
+                              total: rows.length,
+                              stated: rows.filter((row) => row.stated !== null).length,
+                            };
+                            const open = openGroups.has(group);
+                            const label = group === 'builtin' ? t('tools.group.builtin') : group;
+                            return h(
+                              'div',
+                              { className: 'tgToolGroup', key: group },
                               h(
                                 'button',
                                 {
-                                  className: 'tgSegBtn',
+                                  className: 'tgToolGroupHead',
                                   type: 'button',
-                                  disabled: busy,
-                                  'data-on': row.effective === 'read' ? '1' : '0',
-                                  onClick: () => setOneTool(row.name, 'read'),
+                                  'data-open': open ? '1' : '0',
+                                  onClick: () => setOpenGroups((previous) => {
+                                    const next = new Set(previous);
+                                    if (next.has(group)) next.delete(group);
+                                    else next.add(group);
+                                    return next;
+                                  }),
                                 },
-                                t('tools.read'),
+                                h('span', { className: 'tgToolGroupName' }, `${open ? '▾' : '▸'} ${label}`),
+                                h('span', { className: 'tgToolGroupCount' },
+                                  `${fill(t('tools.count'), { n: stats.total ?? rows.length,
+                                    read: stats.read ?? rows.filter((row) => row.effective === 'read').length,
+                                    exec: stats.exec ?? rows.filter((row) => row.effective === 'exec').length })} · ` +
+                                  `${fill(t('tools.decided'), { n: stats.stated ?? 0 })} · ` +
+                                  `${fill(t('tools.undecided'), { n: (stats.total ?? rows.length) - (stats.stated ?? 0) })}`),
                               ),
-                              h(
-                                'button',
-                                {
-                                  className: 'tgSegBtn',
-                                  type: 'button',
-                                  disabled: busy,
-                                  'data-on': row.effective === 'exec' ? '1' : '0',
-                                  onClick: () => setOneTool(row.name, 'exec'),
-                                },
-                                t('tools.exec'),
-                              ),
-                            ),
-                          ),
-                        ),
+                              open
+                                ? h(
+                                    'div',
+                                    { className: 'tgToolGroupBody' },
+                                    h(
+                                      'button',
+                                      {
+                                        className: 'tgBtn',
+                                        type: 'button',
+                                        disabled: busy,
+                                        style: { marginBottom: '6px' },
+                                        onClick: () => applyGroupProposals(group),
+                                      },
+                                      t('tools.applyGroup'),
+                                    ),
+                                    rows.map((row) => h(
+                                      'div',
+                                      { className: 'tgToolRow', key: row.name },
+                                      h('span', { className: 'tgToolName', title: row.description }, row.name),
+                                      h('span', { className: 'tgToolZh', title: row.description },
+                                        row.zh ?? t('tools.zhMissing')),
+                                      h('span', {
+                                        className: 'tgDisk',
+                                        'data-disk': row.disk ?? 'unknown',
+                                        title: `${t('tools.basis')}: ${row.evidence ?? ''}`,
+                                      }, t(`tools.disk.${row.disk ?? 'unknown'}`)),
+                                      h(
+                                        'span',
+                                        { className: 'tgBadge', title: row.evidence },
+                                        row.stated !== null ? t('tools.stated') : row.proposal === null ? t('tools.noEvidence') : t('tools.proposed'),
+                                      ),
+                                      h(
+                                        'span',
+                                        { className: 'tgToolWhy' },
+                                        row.stated !== null ? `${row.stated}` : row.proposal === null ? t('tools.unknown') : String(row.proposal),
+                                      ),
+                                      h(
+                                        'span',
+                                        { className: 'tgSeg' },
+                                        h(
+                                          'button',
+                                          {
+                                            className: 'tgSegBtn',
+                                            type: 'button',
+                                            disabled: busy,
+                                            'data-on': row.effective === 'read' ? '1' : '0',
+                                            onClick: () => setOneTool(row.name, 'read'),
+                                          },
+                                          t('tools.read'),
+                                        ),
+                                        h(
+                                          'button',
+                                          {
+                                            className: 'tgSegBtn',
+                                            type: 'button',
+                                            disabled: busy,
+                                            'data-on': row.effective === 'exec' ? '1' : '0',
+                                            onClick: () => setOneTool(row.name, 'exec'),
+                                          },
+                                          t('tools.exec'),
+                                        ),
+                                      ),
+                                    )),
+                                  )
+                                : null,
+                            );
+                          });
+                        })(),
                       ),
                     ),
             ),

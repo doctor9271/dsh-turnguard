@@ -41,6 +41,9 @@ export function auditLine(entry) {
     mode: entry.mode ?? '',
     source: entry.source ?? '',
     rule: entry.rule ?? '',
+    // Which hard gate fired, when the refusal came from the authorisation layer
+    // rather than the mode ceiling. `null` for the older mode/path rules.
+    ...(entry.gate === null || entry.gate === undefined ? {} : { gate: String(entry.gate) }),
     detail: excerpt(entry.detail),
     ...(entry.dryRun === true ? { wouldBlock: true } : {}),
   };

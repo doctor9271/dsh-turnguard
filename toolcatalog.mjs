@@ -215,6 +215,90 @@ function wordingOf(text) {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// The facts the redesigned tool page shows per row. All three are pure: the
+// panel is a renderer, so anything it needs to decide must be computable here
+// and testable without a browser. (再开发文档 8.6)
+// ---------------------------------------------------------------------------
+
+/** Group id for tools that are not a plugin's MCP tool. */
+export const BUILTIN_GROUP = 'builtin';
+
+/** CJK range used to decide whether a description already carries Chinese. */
+const CJK = /[\u3400-\u9FFF\uF900-\uFAFF]/u;
+
+/**
+ * Which group a tool belongs to.
+ *
+ * MCP tools are named `mcp__<plugin>__<tool>` — split on the double underscore and
+ * take the plugin id. Everything else (built-ins, bridged tools that kept a plain
+ * name) goes to the built-in group. The panel folds by this, so a plugin with 40
+ * tools costs one row until a person opens it.
+ *
+ * @param name - a tool name.
+ * @returns the plugin id, or `builtin`.
+ */
+export function groupOf(name) {
+  const parts = String(name ?? '').split('__');
+  if (parts.length >= 3 && parts[0] === 'mcp' && parts[1] !== '') return parts[1];
+  return BUILTIN_GROUP;
+}
+
+/**
+ * The Chinese description a plugin shipped, or null.
+ *
+ * "优先取插件自带的；没有就标未提供，不要编造" — so this never translates. It only
+ * reports Chinese that is already there. A description with no CJK at all is null and
+ * the panel says the plugin did not provide one.
+ *
+ * @param description - the Host's description.
+ * @returns the Chinese text, or null.
+ */
+export function zhOf(description) {
+  const text = String(description ?? '').trim();
+  if (text === '' || !CJK.test(text)) return null;
+  return text.slice(0, 240);
+}
+
+/** Latin stems that mean the tool writes to disk. Matched at a word boundary. */
+const DISK_WRITE_LATIN = [
+  'write', 'edit', 'creat', 'delet', 'remov', 'sav', 'patch', 'move', 'copy',
+  'renam', 'mkdir', 'upload', 'install', 'uninstall', 'set_valu', 'updat',
+];
+/** Chinese fragments with the same meaning. */
+const DISK_WRITE_CJK = ['写入', '创建', '删除', '修改', '保存', '应用', '安装', '卸载', '新建'];
+/** Latin stems that mean the tool only looks. */
+const DISK_READ_LATIN = [
+  'read', 'list', 'get', 'show', 'inspect', 'search', 'find', 'count', 'grep',
+  'glob', 'view', 'fetch', 'quer', 'observ', 'stat',
+];
+/** Chinese fragments with the same meaning. */
+const DISK_READ_CJK = ['读取', '列出', '查看', '搜索', '查询', '统计', '获取', '观察'];
+
+/** Word-boundary match for latin stems, so `target` does not count as `get`. */
+function latinHit(blob, stems) {
+  return stems.some((stem) => new RegExp(`(^|[^a-z])${stem}[a-z]*([^a-z]|$)`).test(blob));
+}
+
+/**
+ * Does the tool change disk? Shown as 改磁盘 / 不改磁盘 / 不确定按执行.
+ *
+ * This is deliberately about the tool's own nature, not its classification: a
+ * hand-marked reader can still point at a secret, and `pwsh` can run a read-only
+ * command. When the name and description give no evidence the answer is `unknown`
+ * and the panel shows "不确定按执行" — the fail-closed half of the doubt.
+ *
+ * @param name - a tool name.
+ * @param description - the Host's description.
+ * @returns `write` | `readonly` | `unknown`.
+ */
+export function diskOf(name, description) {
+  const blob = `${String(name ?? '').toLowerCase()} ${String(description ?? '').slice(0, 160).toLowerCase()}`;
+  if (latinHit(blob, DISK_WRITE_LATIN) || DISK_WRITE_CJK.some((word) => blob.includes(word))) return 'write';
+  if (latinHit(blob, DISK_READ_LATIN) || DISK_READ_CJK.some((word) => blob.includes(word))) return 'readonly';
+  return 'unknown';
+}
+
 /**
  * Propose a classification for one tool, with the reason.
  *
@@ -295,11 +379,16 @@ export function catalogOf(schemas, config, tables) {
     const effective = statedValue === 'read' || statedValue === 'exec'
       ? statedValue
       : tables === null ? 'exec' : tables.classifyTool(name);
+    const description = String(schema?.description ?? '').slice(0, 240);
     rows.push({
       name,
-      description: String(schema?.description ?? '').slice(0, 240),
+      description,
+      group: groupOf(name),
+      zh: zhOf(description),
+      disk: diskOf(name, description),
       stated: statedValue === 'read' || statedValue === 'exec' ? statedValue : null,
       proposal: proposal.suggestion,
+      reason: proposal.reason,
       evidence: proposal.evidence,
       effective,
       source: statedValue !== undefined

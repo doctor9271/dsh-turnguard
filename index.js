@@ -22,20 +22,45 @@
  *   scripts.mjs   reading a script before running it
  *   pulse.mjs     the per-host cooldown
  *   models.mjs    which model calls may leave the machine
+ *   budget.mjs    the authorisation/spend record kept in `budget.json`
+ *   hardgate.mjs  the authorisation state machine + five ordered gates
  *
- * Three hooks do the work: `turn/start` freezes the mode, `tools/pre-execute` judges
- * every tool call against it, and `llm/stream` judges every model call against the
- * allow-list. There is deliberately no fourth opinion — anything that skipped these
- * would be a hole, so there is nothing else.
+ * Three hooks do the work: `session/event` freezes the mode at `turn/start`, feeds a
+ * real user's words into the authorisation state at `user/message`, and marks the
+ * first deliverable at `assistant/message`; `tools/pre-execute` judges every call
+ * against both the mode and the budget; `llm/stream` judges every model call against
+ * the allow-list. There is deliberately no fourth opinion — anything that skipped
+ * these would be a hole, so there is nothing else.
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { appendAudit, readAuditTail } from './audit.mjs';
+import {
+  defaultBudgetState,
+  freshSessionBudget,
+  migrateFromState,
+  normalizeSessionBudget,
+  pruneBudgetSessions,
+  readBudgetState,
+  remainingOf,
+  withPreset,
+  withBudgetSession,
+  writeBudgetState,
+} from './budget.mjs';
 import { BUILTIN_TOOLS, classifyReason, classifyTool } from './classify.mjs';
 import { blockedHostIn } from './command.mjs';
 import { AUDIT_PATH, CONFIG_PATH, LOG_PATH, STATE_PATH, defaultConfig, defaultState, mergeConfig } from './defaults.mjs';
 import { COMMAND_TOOLS, decide } from './gate.mjs';
+import {
+  applyUserMessage,
+  applyViolation,
+  AUTH_CONSULT,
+  AUTH_EXEC,
+  decideHardGate,
+  markOutput,
+  spendStep,
+} from './hardgate.mjs';
 import { BASE_PATH, createHandler } from './http.mjs';
 import { callRefusalText, decideCall, hasAnyEntry } from './models.mjs';
 import { pulse, reset as pulseReset } from './pulse.mjs';
@@ -45,12 +70,17 @@ import { scanCommand } from './scripts.mjs';
 import { beginTurn, coveringSnapshot, endTurn } from './snapshot.mjs';
 import { promotePending } from './switch.mjs';
 import { readJson, writeJsonAtomic } from './store.mjs';
+import { defaultTodoState, observeTool, resetTodo, todoView } from './todo.mjs';
 import { catalogOf } from './toolcatalog.mjs';
 
 /** Cached copy of what is on disk; the gate reads this, not the files. */
 let config = defaultConfig();
 /** Per-session modes. */
 let state = defaultState();
+/** Per-session authorisation + spend budgets, backed by `budget.json`. */
+let budgetState = defaultBudgetState();
+/** Per-session todo-observation counters, in memory only (never written to disk). */
+let todoState = defaultTodoState();
 /** The plugin's context, kept so the panel can reach services outside the gate. */
 let hostCtx;
 
@@ -135,6 +165,30 @@ export function reload() {
   if (stateRead.status !== 'ok') {
     note(`state: ${stateRead.status}${stateRead.backup === undefined ? '' : ` (backup ${stateRead.backup})`}`);
   }
+
+  // Authorisation budgets live in their own file, independent of state.json's
+  // version. A first run seeds it from the session ids already in state.json so
+  // an upgrade does not hand every existing conversation a blank ledger.
+  const budgetRead = readBudgetState();
+  budgetState =
+    budgetRead.value !== null && typeof budgetRead.value === 'object' && !Array.isArray(budgetRead.value)
+      ? budgetRead.value
+      : defaultBudgetState();
+  if (budgetState.sessions === null || typeof budgetState.sessions !== 'object' || Array.isArray(budgetState.sessions)) {
+    budgetState = { ...budgetState, sessions: {} };
+  }
+  if (budgetRead.status === 'missing') {
+    budgetState = migrateFromState(state, config);
+    try {
+      writeBudgetState(budgetState);
+      note('budget seeded from state');
+    } catch (error) {
+      note(`budget seed failed: ${String(error?.message ?? error)}`);
+    }
+  }
+  if (budgetRead.status !== 'ok' && budgetRead.status !== 'missing') {
+    note(`budget: ${budgetRead.status}${budgetRead.backup === undefined ? '' : ` (backup ${budgetRead.backup})`}`);
+  }
 }
 
 /** @returns the live config object. Treat as read-only; go through {@link setConfig}. */
@@ -204,6 +258,44 @@ export function setState(next) {
   return state;
 }
 
+/** @returns the live budget state object. */
+export function getBudgetState() {
+  return budgetState;
+}
+
+/** @returns the live in-memory todo observation state (no disk backing). */
+export function getTodoState() {
+  return todoState;
+}
+
+/** Replace the in-memory todo state in tests; never touches disk. */
+export function applyTodoState(next) {
+  todoState = next ?? defaultTodoState();
+  return todoState;
+}
+
+/**
+ * Replace the budget state in memory only. Tests arrange a world with this rather
+ * than touching the real `budget.json`.
+ * @param next - a complete budget state object.
+ */
+export function applyBudgetState(next) {
+  const base = next ?? defaultBudgetState();
+  budgetState = { ...base, version: 1 };
+  if (budgetState.sessions === null || typeof budgetState.sessions !== 'object' || Array.isArray(budgetState.sessions)) {
+    budgetState.sessions = {};
+  }
+  return budgetState;
+}
+
+/** Replace the budget state on disk and in memory, pruning old sessions on the way. */
+export function setBudgetState(next) {
+  const pruned = pruneBudgetSessions({ ...(next ?? defaultBudgetState()), version: 1 });
+  budgetState = pruned.state;
+  writeBudgetState(budgetState);
+  return budgetState;
+}
+
 /**
  * The mode the resolution rules would pick for a session right now.
  * @param sessionId - the session.
@@ -220,6 +312,72 @@ export function modeFor(sessionId, cwd) {
 export function record(entry) {
   if (config.dryRun === true) return appendAudit(AUDIT_PATH, { ...entry, dryRun: true });
   return appendAudit(AUDIT_PATH, entry);
+}
+
+/**
+ * One session's budget record, normalised from disk. A missing record starts fresh
+ * under the configured default preset; a malformed one falls back to the strictest
+ * reading through `normalizeSessionBudget` (fail-closed).
+ */
+function budgetRecord(rootId, now = Date.now()) {
+  const raw = budgetState?.sessions?.[rootId];
+  return raw === undefined
+    ? freshSessionBudget(config, rootId === '' ? config?.budget?.defaultPreset : config?.budget?.defaultPreset, now)
+    : normalizeSessionBudget(raw, config, now);
+}
+
+/** Persist one session's budget record (copy-on-write). */
+function saveBudgetRecord(rootId, next, now = Date.now()) {
+  budgetState = withBudgetSession(budgetState, rootId, next, now);
+  try {
+    writeBudgetState(budgetState);
+  } catch (error) {
+    note(`budget write failed: ${String(error?.message ?? error)}`);
+  }
+}
+
+/** The plain text of a user message across the Host's message shapes (fail-closed: ''). */
+function textOf(message) {
+  if (message === null || typeof message !== 'object') return '';
+  if (typeof message.text === 'string') return message.text;
+  const content = message.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((block) => block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('');
+  }
+  return '';
+}
+
+/**
+ * A new turn zeroes the previous turn's spend counters but carries the authorisation
+ * forward. Only a session that already has a budget is touched — a session whose
+ * first message has not arrived yet gets no record here, so the authorisation state
+ * is only ever created by a real user message (the sole entry point by design).
+ */
+function resetTurnBudget(rootId, now = Date.now()) {
+  const raw = budgetState?.sessions?.[rootId];
+  if (raw === undefined) return;
+  const prev = normalizeSessionBudget(raw, config, now);
+  // A new turn starts a fresh budget, but under the preset the person actually chose
+  // — not the global default. Using the default here silently threw away the second
+  // level of the switch every time a turn rolled over.
+  const fresh = freshSessionBudget(config, prev.preset, now);
+  const carry = prev.custom === true
+    ? { ...fresh, limits: { ...fresh.limits, ...prev.limits } }
+    : fresh;
+  saveBudgetRecord(
+    rootId,
+    {
+      ...carry,
+      custom: prev.custom === true,
+      auth: prev.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
+      execScope: Array.isArray(prev.execScope) ? [...prev.execScope] : [],
+    },
+    now,
+  );
 }
 
 /**
@@ -286,7 +444,44 @@ export function judge(exec) {
   const beat = COMMAND_TOOLS.has(tool) ? pulseFor(args?.command, snapshot.turn, beatSession) : undefined;
 
   const decision = decide({ tool, args, mode: snapshot.mode, config, cwd, scriptScans: scans, pulse: beat });
-  return { ...decision, mode: snapshot.mode, source: snapshot.source, cwd };
+  let verdict = { ...decision, mode: snapshot.mode, source: snapshot.source, cwd };
+
+  // The hard gates are an authorisation layer on top of the mode ceiling. They only
+  // exist for a session that has actually received a user message (that is what
+  // creates its budget record). A session with no record — a resumed conversation
+  // before its first message, or a test world assembled without one — keeps the
+  // original mode decision. This is what lets the regression table below stay green
+  // while a live user's "继续" or an unanswered question really bites.
+  //
+  // A hard-gate deny always wins: `decide` may allow a call that the person never
+  // authorised this turn, but the reverse is not how a ceiling works.
+  const raw = budgetState?.sessions?.[rootId === '' ? sessionId : rootId];
+  if (raw !== undefined) {
+    const now = Date.now();
+    const hard = decideHardGate({
+      tool,
+      args,
+      mode: snapshot.mode,
+      config,
+      cwd,
+      budget: normalizeSessionBudget(raw, config, now),
+      scriptScans: scans,
+      pulse: beat,
+      now,
+    });
+    if (hard.allow === false) {
+      verdict = {
+        ...verdict,
+        allow: false,
+        rule: hard.rule,
+        detail: hard.detail,
+        level: hard.level,
+        gate: hard.gate,
+        reason: hard.reason,
+      };
+    }
+  }
+  return verdict;
 }
 
 /**
@@ -360,6 +555,20 @@ function rootSessionOf(agent) {
 }
 
 /**
+ * The key a session's budget record is filed under. A root agent resolves to its
+ * own id (`rootSessionOf` deliberately returns '' for the root), while a delegate
+ * resolves to the root conversation that spawned it — the same key the
+ * `session/event` handler files the budget under. Without this, a live user's
+ * message would land under the session id and the gate would look under '' and
+ * never see the authorisation.
+ */
+function budgetKeyOf(agent) {
+  const sessionId = String(agent?.id ?? '');
+  const rootId = rootSessionOf(agent);
+  return rootId === '' ? sessionId : rootId;
+}
+
+/**
  * The step function `coveringSnapshot` walks with.
  *
  * The calling agent's own link is answered from the agent it arrived on — that is
@@ -388,6 +597,7 @@ function currentCwd() {
  */
 export function apply(ctx) {
   hostCtx = ctx;
+  todoState = defaultTodoState();
   reload();
   note(
     `loaded: dryRun=${String(config.dryRun)} global=${String(config.mode?.global)} guarded=${String(config.paths?.switchGuard?.length ?? 0)}`,
@@ -428,6 +638,16 @@ export function apply(ctx) {
         const resolved = modeFor(sessionId, cwd);
         const frozen = beginTurn(sessionId, resolved, event.data?.turn ?? 0, cwd);
         note(`turn ${String(frozen.turn)} mode=${frozen.mode} (${frozen.source}) session=${sessionId}`);
+        // The spend counters belong to one turn. Clear them here, carrying the
+        // authorisation forward until this turn's own user message re-declares it.
+        try {
+          resetTurnBudget(sessionId, Date.now());
+        } catch (error) {
+          note(`budget turn reset failed: ${String(error?.message ?? error)}`);
+        }
+        // The todo reminder counts steps within one turn. A new turn starts fresh,
+        // so an old "已 N 步未更新" does not follow a person into unrelated work.
+        todoState = resetTodo(todoState, sessionId, Date.now());
         return;
       }
       if (event?.type === 'turn/end') {
@@ -436,6 +656,32 @@ export function apply(ctx) {
         // same turn number a clean slate it never earned — the cooldown is per
         // session, so the reset has to be too.
         pulseReset(event.data?.turn, sessionId);
+        return;
+      }
+      // The user's own words are the ONLY authorisation input. A model reply passed
+      // here would just be text with no exec word, so a self-report cannot escalate.
+      if (event?.type === 'user/message') {
+        const now = Date.now();
+        const text = textOf(event.data);
+        const record = budgetRecord(sessionId, now);
+        const next = applyUserMessage(record, text, config, now);
+        saveBudgetRecord(sessionId, next, now);
+        note(`auth=${next.auth} scope=${String(next.execScope?.length ?? 0)} session=${sessionId}`);
+        return;
+      }
+      // The first message with actual text is the first deliverable. Tool-only
+      // assistant turns are not an answer and must not start the "has output" flag.
+      if (event?.type === 'assistant/message') {
+        const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : [];
+        const answered = blocks.some(
+          (block) => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '',
+        );
+        if (!answered) return;
+        const now = Date.now();
+        const record = budgetRecord(sessionId, now);
+        if (record?.firstResponseAt === null || record?.firstResponseAt === undefined) {
+          saveBudgetRecord(sessionId, markOutput(record, now), now);
+        }
       }
     },
     { global: true, prepend: true },
@@ -453,7 +699,52 @@ export function apply(ctx) {
     'tools/pre-execute',
     async (exec, next) => {
       const verdict = judge(exec);
-      if (verdict.allow) return next();
+      const rootId = budgetKeyOf(exec?.agent);
+      const tracked = budgetState?.sessions?.[rootId] !== undefined;
+      const now = Date.now();
+
+      // Todo reminder: OBSERVE only. `todo_write` resets the counter (the list was
+      // just updated); every other call adds one step, and the call that reaches the
+      // interval writes one diagnostic line. Never denies, never touches a todo.
+      try {
+        const observed = observeTool(
+          todoState,
+          rootId,
+          String(exec?.name ?? ''),
+          config?.todo?.interval,
+          now,
+        );
+        todoState = observed.state;
+        if (observed.crossed) note(`todo stale: ${String(observed.steps)} steps without todo_write session=${rootId}`);
+      } catch (error) {
+        note(`todo observe failed: ${String(error?.message ?? error)}`);
+      }
+
+      if (verdict.allow) {
+        // A denied call must not spend a step; an allowed one does. Read-only calls
+        // spend both the step and the readonly勘察 allowance.
+        if (tracked) {
+          const readonly = classifyTool(String(exec?.name ?? ''), config?.tools?.readonly ?? null) === 'read';
+          try {
+            saveBudgetRecord(rootId, spendStep(budgetRecord(rootId, now), readonly, now), now);
+          } catch (error) {
+            note(`budget spend failed: ${String(error?.message ?? error)}`);
+          }
+        }
+        return next();
+      }
+
+      // A boundary violation is not neutral: the second one in a turn revokes a
+      // grant the person gave, until they authorise again in their own words.
+      if (tracked) {
+        try {
+          const { record: nextRecord, revoked } = applyViolation(budgetRecord(rootId, now), now);
+          saveBudgetRecord(rootId, nextRecord, now);
+          if (revoked) note(`exec revoked after 2 violations session=${rootId}`);
+        } catch (error) {
+          note(`budget violation failed: ${String(error?.message ?? error)}`);
+        }
+      }
 
       record({
         sessionId: String(exec?.agent?.id ?? ''),
@@ -463,6 +754,7 @@ export function apply(ctx) {
         source: verdict.source,
         rule: verdict.rule,
         detail: verdict.detail,
+        gate: verdict.gate ?? null,
       });
 
       if (config.dryRun === true) {
@@ -539,6 +831,28 @@ function panelApi() {
     // which is the one thing the file exists to prevent.
     ledger: (limit) => readAuditTail(AUDIT_PATH, limit),
     tools: () => toolCatalog(),
+    // One session's budget, normalised, with the remaining headroom the panel
+    // renders. Read-only: the numbers come from the live budget record, never from
+    // the request. The limits a person edits go through the config patch instead.
+    budget: (sessionId) => {
+      const record = budgetRecord(String(sessionId ?? ''));
+      return { ...record, remaining: remainingOf(record) };
+    },
+    // The second level of the switch. A preset choice writes the session's own
+    // budget record — never the global config — so two conversations can run under
+    // different presets at once. This is the only write path to a budget record from
+    // outside the gate, and it can only change the limits, not the spend or the auth.
+    applyPreset: (sessionId, preset, custom, limits) => {
+      const id = String(sessionId ?? '');
+      const record = budgetRecord(id);
+      const next = withPreset(record, config, preset, { custom, limits }, Date.now());
+      saveBudgetRecord(id, next);
+      return { ...next, remaining: remainingOf(next) };
+    },
+    // Todo reminder, read-only. The counters are in-memory observation of tool
+    // calls, never a progress record and never written to disk. The panel renders
+    // "已 N 步未更新" from this; nothing here can advance a todo.
+    todo: (sessionId) => todoView(todoState, String(sessionId ?? ''), config?.todo?.interval),
   };
 }
 
@@ -562,7 +876,12 @@ function toolCatalog() {
   if (tools === undefined) return { rows: [], error: 'tools 服务不可用。' };
   let schemas = [];
   try {
-    schemas = tools.schemas();
+    // DSH 0.3.0-rc.1 removed `tools.schemas()` / `tools.view()` from the host
+    // tools service; `getAll()` is the current way to read the tool surface.
+    // Both return { name, description, ... } rows, so the classifier below is
+    // unchanged. Keep the old call as a fallback for pre-rc hosts.
+    if (typeof tools.getAll === 'function') schemas = [...tools.getAll()];
+    else schemas = tools.schemas();
   } catch (error) {
     return { rows: [], error: `读不到工具列表：${String(error?.message ?? error)}` };
   }
@@ -600,13 +919,21 @@ function toolCatalog() {
   }
   const rows = catalogOf(merged, config, { classifyTool, classifyReason });
   const counts = { total: rows.length, read: 0, exec: 0, stated: 0, unknown: 0, builtin: fromView + added.length };
+  const groups = {};
   for (const row of rows) {
     if (row.effective === 'read') counts.read += 1;
     else counts.exec += 1;
     if (row.stated !== null) counts.stated += 1;
     if (row.source === 'unclassified' && row.stated === null) counts.unknown += 1;
+    const group = groups[row.group] ?? { total: 0, read: 0, exec: 0, stated: 0, unknown: 0 };
+    group.total += 1;
+    if (row.effective === 'read') group.read += 1;
+    else group.exec += 1;
+    if (row.stated !== null) group.stated += 1;
+    if (row.source === 'unclassified' && row.stated === null) group.unknown += 1;
+    groups[row.group] = group;
   }
-  return { rows, counts };
+  return { rows, counts, groups };
 }
 
 /**
