@@ -32,8 +32,12 @@
  * the allow-list. There is deliberately no fourth opinion — anything that skipped
  * these would be a hole, so there is nothing else.
  */
-import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { zstdDecompressSync } from 'node:zlib';
 
 import { appendAudit, readAuditTail } from './audit.mjs';
 import {
@@ -64,6 +68,9 @@ import {
   spendStep,
 } from './hardgate.mjs';
 import { BASE_PATH, createHandler } from './http.mjs';
+import { COOKIE_LIMIT, countCookies, describeHealth, recordLaunch, recordMeasurement } from './cookie-health.mjs';
+import { TIERS, remove as removeTemp, scan as scanTemp } from './cleanup.mjs';
+import { CONFIRM_DELETE, remove as removeArchived, scan as scanArchived } from './archived-sessions.mjs';
 import { callRefusalText, decideCall, hasAnyEntry } from './models.mjs';
 import { pulse, reset as pulseReset } from './pulse.mjs';
 import { dryRunNote, refusalText } from './refuse.mjs';
@@ -88,6 +95,17 @@ let hostCtx;
 
 /** Rotate the diagnostic log once it passes this size. */
 const LOG_LIMIT_BYTES = 1024 * 1024;
+
+/** Custom header a state-changing ops POST must carry; a cross-site form cannot set it. */
+const CONTROL_HEADER = 'x-dsh-turnguard-control';
+/** The exact word a temp-cleanup delete must carry. */
+const CLEANUP_CONFIRM = '确认清理';
+/** Package directory, used to locate the restart helper beside this module. */
+const HERE = dirname(fileURLToPath(import.meta.url));
+/** Detached helper log, beside the panel's other Desktop state. */
+const RESTART_LOG_PATH = join(homedir(), '.dsh', 'dsh-turnguard-restart.log');
+/** Where DSH keeps per-workspace session logs (title lookup for archived rows). */
+const SESSION_ROOT = join(homedir(), '.dsh', 'sessions');
 
 /** How long the panel waits for one provider to answer before calling it unreachable. */
 const CATALOG_TIMEOUT_MS = 6000;
@@ -130,6 +148,152 @@ function note(message) {
     // A diagnostics channel that throws would be worse than one that is silent.
   }
 }
+
+/* ------------------------------------------------------------------------- *
+ * Cross-platform Desktop operations, exposed through the panel. These four
+ * groups (restart/shutdown, cookies, temp cleanup, archived sessions) came
+ * from the dafeiyu-panel plugin and are folded in here so one plugin owns the
+ * whole loopback surface. Every destructive step is gated by the HTTP layer:
+ * a control header and, for the truly destructive ones, a literal confirm word.
+ * ------------------------------------------------------------------------- */
+
+/** @returns the image name of a PID, or undefined (Windows only; else process name). */
+function imageNameOf(pid) {
+  if (process.platform !== 'win32') return undefined;
+  try {
+    const out = execFileSync('tasklist', ['/FI', `PID eq ${String(pid)}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+    });
+    const match = /^"([^"]+)"/u.exec(out.trim());
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Decide whether this Host can restart the application. Cross-platform: the
+ * desktop shell's own executable is the relaunch target on both Windows and
+ * POSIX; a bare `node` means a terminal-hosted instance, which is refused.
+ * @param verifyOwner - also confirm the parent process is this application.
+ */
+function restartPlan(verifyOwner) {
+  const refuse = (code, message) => ({ ok: false, code, message });
+  const exe = process.execPath;
+  if (/^node(\.exe)?$/iu.test(basename(exe))) {
+    return refuse('not-desktop', '当前不是桌面版托管，请在你启动它的终端里重启。');
+  }
+  const shellPid = process.ppid;
+  if (!Number.isInteger(shellPid) || shellPid <= 1) {
+    return refuse('no-owner', '读不到宿主进程，无法安全重启。');
+  }
+  if (!existsSync(exe)) {
+    return refuse('missing-executable', `找不到应用可执行文件：${exe}`);
+  }
+  if (verifyOwner) {
+    const name = imageNameOf(shellPid);
+    if (name !== undefined && name !== basename(exe)) {
+      return refuse('not-desktop', `宿主进程不是本应用（${name}），已拒绝重启。`);
+    }
+  }
+  return { ok: true, exe, shellPid, hostPid: process.pid, platform: process.platform };
+}
+
+/** Start the detached helper that ends the shell and relaunches it. */
+function launchHelper(plan, options = {}) {
+  const helper = join(HERE, 'restart-helper.mjs');
+  if (!existsSync(helper)) {
+    note(`helper missing: ${helper}`);
+    return;
+  }
+  const payload = JSON.stringify({
+    exe: plan.exe,
+    hostPid: plan.hostPid,
+    shellPid: plan.shellPid,
+    logPath: RESTART_LOG_PATH,
+    clearCookiesOnRestart: options.clearCookiesOnRestart === true,
+    shutdown: options.shutdown === true,
+  });
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(process.execPath, [helper, payload], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: process.platform === 'win32',
+    env,
+  });
+  child.unref();
+  note(`helper spawned pid=${String(child.pid)}`);
+}
+
+/** The Host workspace registry, resolved lazily (it may not be ready at apply). */
+function getRegistry() {
+  return hostCtx === undefined ? undefined : hostCtx.get('workspaceRegistry');
+}
+
+/** Decompress a session log for title lookup; node:zstd is built into Node 24. */
+function decompressSessionLog(path) {
+  const raw = readFileSync(path);
+  return zstdDecompressSync(raw).toString('utf8');
+}
+
+/** Find a session's log by id and read its title; undefined when absent. */
+function lookupSessionTitle(sessionId, cache) {
+  const cached = cache.get(sessionId);
+  if (cached !== undefined) return cached;
+  let title;
+  try {
+    for (const workspace of readdirSync(SESSION_ROOT, { withFileTypes: true })) {
+      if (!workspace.isDirectory()) continue;
+      const dir = join(SESSION_ROOT, workspace.name, sessionId);
+      if (!existsSync(dir)) continue;
+      const log = join(dir, 'session.v4.jsonl.zstd');
+      if (!existsSync(log)) continue;
+      const text = decompressSessionLog(log);
+      for (const line of text.split('\n')) {
+        if (!line.includes('"session/title"')) continue;
+        try {
+          const record = JSON.parse(line);
+          if (record?.type === 'session/title' && typeof record?.data?.title === 'string' && record.data.title.trim() !== '') {
+            title = record.data.title.trim();
+            break;
+          }
+        } catch {
+          // A torn line is not a reason to stop looking.
+        }
+      }
+      break;
+    }
+  } catch {
+    title = undefined;
+  }
+  cache.set(sessionId, title);
+  return title;
+}
+
+/** Drop a deleted session id from every workspace's accounting. */
+async function detachEverywhere(registry, sessionId) {
+  let entities;
+  try {
+    entities = registry.list();
+  } catch (error) {
+    note(`workspace list unavailable for ${sessionId}: ${String(error)}`);
+    return;
+  }
+  for (const entity of entities) {
+    try {
+      if (!Array.isArray(entity.sessionIds) || !entity.sessionIds.includes(sessionId)) continue;
+      await entity.detachSession(sessionId);
+    } catch (error) {
+      note(`workspace detach failed for ${sessionId} in ${String(entity.id)}: ${String(error)}`);
+    }
+  }
+}
+
+/** The title cache shared across archived-session scans. */
+const archivedTitleCache = new Map();
 
 /**
  * Re-read both files. Called at start-up and after every panel write.
@@ -861,6 +1025,127 @@ function panelApi() {
     // calls, never a progress record and never written to disk. The panel renders
     // "已 N 步未更新" from this; nothing here can advance a todo.
     todo: (sessionId) => todoView(todoState, String(sessionId ?? ''), config?.todo?.interval),
+
+    // ---- Desktop operations (folded in from dafeiyu-panel) -----------------
+
+    // Whether this Host can restart/shutdown, and where the helper log lives.
+    restartPlan: () => {
+      const plan = restartPlan(true);
+      return { ...plan, logPath: RESTART_LOG_PATH };
+    },
+    // Schedule a restart. The HTTP layer has already checked the control header;
+    // the helper is detached and owns the actual kill/relaunch after this answer.
+    restart: () => {
+      const plan = restartPlan(true);
+      if (!plan.ok) return { ok: false, code: plan.code, message: plan.message };
+      setTimeout(() => {
+        try {
+          launchHelper(plan);
+        } catch (error) {
+          note(`helper spawn failed: ${String(error)}`);
+        }
+      }, 300).unref?.();
+      return { ok: true, message: '应用正在重启，页面会断开；重新打开应用后回到对话即可。' };
+    },
+    // Fully exit the Desktop application, no relaunch.
+    shutdown: () => {
+      const plan = restartPlan(true);
+      if (!plan.ok) return { ok: false, code: plan.code, message: plan.message };
+      setTimeout(() => {
+        try {
+          launchHelper(plan, { shutdown: true });
+        } catch (error) {
+          note(`shutdown helper spawn failed: ${String(error)}`);
+        }
+      }, 300).unref?.();
+      return { ok: true, message: '应用正在完全退出，此窗口即将关闭。' };
+    },
+
+    // Cookie jar: stored tally, best-effort live measure, and a scheduled clear
+    // that happens only in the restart helper's shutdown window.
+    cookiesHealth: () => describeHealth(),
+    cookiesMeasure: () => {
+      const measured = countCookies();
+      if (measured.ok) recordMeasurement(measured);
+      return { measured: measured.ok, ...describeHealth() };
+    },
+    cookiesClear: () => {
+      const plan = restartPlan(true);
+      if (!plan.ok) return { ok: false, code: plan.code, message: plan.message };
+      setTimeout(() => {
+        try {
+          launchHelper(plan, { clearCookiesOnRestart: true });
+        } catch (error) {
+          note(`helper spawn failed: ${String(error)}`);
+        }
+      }, 300).unref?.();
+      return { ok: true, message: '应用正在重启：关机窗口会清空 cookie 并记录条数，页面会断开。' };
+    },
+
+    // Temp-directory cleanup, read-only scan and confirmed delete.
+    cleanupScan: async () => {
+      try {
+        return await scanTemp({ tiers: TIERS });
+      } catch (error) {
+        note(`cleanup scan failed: ${String(error)}`);
+        return { ok: false, message: String(error?.message ?? error), groups: [] };
+      }
+    },
+    cleanupRemove: async (names, tiers) => {
+      const result = await removeTemp(names, { tiers });
+      note(`cleanup freed ${String(result.freed.bytes)} bytes across ${String(result.freed.count)} entries (skipped ${String(result.skipped.length)})`);
+      return result;
+    },
+
+    // Archived conversations: inventory, unarchive (reversible) and delete.
+    archivedScan: async (brief) => {
+      const registry = getRegistry();
+      if (registry === undefined) return { ok: false, message: '工作区服务未就绪。', items: [] };
+      return scanArchived(registry.archivedSessionIds, {
+        readTitle: brief ? () => undefined : (sessionId) => lookupSessionTitle(sessionId, archivedTitleCache),
+      });
+    },
+    archivedUnarchive: async (ids) => {
+      const registry = getRegistry();
+      if (registry === undefined) return { ok: false, message: '工作区服务未就绪。' };
+      const restored = [];
+      const skipped = [];
+      for (const sessionId of ids) {
+        if (!registry.archivedSessionIds.includes(sessionId)) {
+          skipped.push({ sessionId, reason: '已经不在归档里了' });
+          continue;
+        }
+        try {
+          await registry.unarchiveSession(sessionId);
+          archivedTitleCache.delete(sessionId);
+          restored.push(sessionId);
+        } catch (error) {
+          skipped.push({ sessionId, reason: String(error?.message ?? error) });
+        }
+      }
+      note(`archived restored ${String(restored.length)} (skipped ${String(skipped.length)})`);
+      return { ok: true, restored, skipped };
+    },
+    archivedDelete: async (ids) => {
+      const registry = getRegistry();
+      if (registry === undefined) return { ok: false, message: '工作区服务未就绪。' };
+      const result = await removeArchived(ids, {
+        isArchived: (sessionId) => registry.archivedSessionIds.includes(sessionId),
+      });
+      const cleared = [];
+      for (const row of result.deleted) {
+        try {
+          if (registry.archivedSessionIds.includes(row.sessionId)) await registry.unarchiveSession(row.sessionId);
+          await detachEverywhere(registry, row.sessionId);
+          archivedTitleCache.delete(row.sessionId);
+          cleared.push(row.sessionId);
+        } catch (error) {
+          note(`archived id clear failed for ${row.sessionId}: ${String(error)}`);
+        }
+      }
+      note(`archived deleted ${String(result.freed.count)} conversations, freed ${String(result.freed.bytes)} bytes`);
+      return { ...result, cleared };
+    },
   };
 }
 

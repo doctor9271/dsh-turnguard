@@ -65,6 +65,66 @@ window.__ModuleLoader__.load({
       'tabs.todo': '清单提醒',
       'tabs.hosts': '域名与限额',
       'tabs.ledger': '账本',
+      'tabs.ops': '运维',
+
+      // --- Desktop operations (folded in from dafeiyu-panel) ---------------
+      'ops.heading': '桌面运维',
+      'ops.hint': '重启、Cookie、临时文件、归档对话——这些操作只对本机生效，破坏性的都要二次确认。',
+      'ops.section.restart': '重启 / 关机',
+      'ops.restart.hint': '重启会断开当前页面；重新打开应用后回到对话即可。关机只退出，不重启。',
+      'ops.restart': '↻ 重启应用',
+      'ops.shutdown': '⏻ 完全退出',
+      'ops.restart.unavailable': '当前不是可重启的桌面版：{message}',
+      'ops.restart.armed': '再点一次确认重启',
+      'ops.shutdown.armed': '再点一次确认退出',
+      'ops.restart.done': '已提交，页面即将断开。',
+      'ops.log': '日志：{path}',
+
+      'ops.section.cookies': 'Cookie 健康',
+      'ops.cookies.hint': '启动一次就多一条 dsh-auth-*，攒到约 {crash} 条就会握手失败、反复崩溃。为防忘记，到 {limit} 条就提前清理。装了 dsh-purge 后 cookie 名不再随端口变化，恒为 1 条、不会增长——那是正常现象，重启次数看「已启动」。运行中的库被 Chromium 独占，只在重启的关机窗口才读得到、清得掉。',
+      'ops.cookies.launches': '已启动 {n} 次',
+      'ops.cookies.count': '上次启动实测 {n} 条',
+      'ops.cookies.unknown': '还没测量过',
+      'ops.cookies.level.ok': '健康',
+      'ops.cookies.level.warn': '该清了',
+      'ops.cookies.level.unknown': '未知',
+      'ops.cookies.stale': '非本次启动的数据',
+      'ops.cookies.measure': '尝试测量',
+      'ops.cookies.clear': '清空并重启',
+      'ops.cookies.clearArmed': '再点一次确认清空',
+      'ops.cookies.measured': '实测成功',
+      'ops.cookies.locked': '运行中读不到库，会在下次重启的关机窗口测量。',
+      'ops.cookies.purgeNote': '装了 dsh-purge 后恒为 1 条，无需维护。',
+
+      'ops.section.cleanup': '临时文件清理',
+      'ops.cleanup.hint': '临时目录会堆积子进程、中转文件、编译缓存等残留。分三档：普通项可随时清，谨慎项重建要花时间，危险项是运行器自己的工作目录——删了正在用的那个会让终端失效，默认不勾选。',
+      'ops.cleanup.scan': '↻ 扫描',
+      'ops.cleanup.scanning': '扫描中…',
+      'ops.cleanup.empty': '没有可清理的残留。',
+      'ops.cleanup.tier.safe': '普通',
+      'ops.cleanup.tier.caution': '谨慎',
+      'ops.cleanup.tier.danger': '危险',
+      'ops.cleanup.total': '共 {count} 项 · {size}',
+      'ops.cleanup.delete': '删除勾选（{count} 项）',
+      'ops.cleanup.deleted': '已删除 {count} 项，释放 {size}',
+      'ops.cleanup.reason': '最近 {n} 分钟内还在用',
+
+      'ops.section.archived': '归档对话清理',
+      'ops.archived.hint': '归档只是打个标记，数据一字节没删，仍占空间。这里列出每个归档对话的实际占用，可以恢复（可逆）或彻底删除（不可恢复）。',
+      'ops.archived.scan': '↻ 读取归档',
+      'ops.archived.scanning': '读取中…',
+      'ops.archived.empty': '没有归档对话。',
+      'ops.archived.orphan': '数据已不在磁盘上',
+      'ops.archived.total': '共 {count} 项 · {size} · {orphans} 个残留',
+      'ops.archived.unarchive': '恢复',
+      'ops.archived.delete': '删除数据',
+      'ops.archived.deleteArmed': '再点一次确认删除',
+      'ops.archived.deleted': '已删除 {count} 个对话，释放 {size}',
+      'ops.archived.restored': '已恢复 {count} 个对话',
+      'ops.archived.select': '勾选要处理的对话',
+      'ops.archived.unreadable': '工作区服务未就绪。',
+      'ops.common.selected': '已选 {n} 项',
+      'ops.common.busy': '处理中…',
 
       'ledger.heading': '拦截账本',
       'ledger.hint': '只记被拦下的调用。观察模式下这些都没有真的执行——这一页就是「要是当时真拦，会拦掉什么」。',
@@ -198,6 +258,66 @@ window.__ModuleLoader__.load({
       'tabs.todo': 'Todo nudge',
       'tabs.hosts': 'Domains & limits',
       'tabs.ledger': 'Ledger',
+      'tabs.ops': 'Desktop ops',
+
+      // --- Desktop operations ----------------------------------------------
+      'ops.heading': 'Desktop operations',
+      'ops.hint': 'Restart, cookies, temp files, archived conversations — local only, and every destructive step asks twice.',
+      'ops.section.restart': 'Restart / shutdown',
+      'ops.restart.hint': 'Restart drops this page; reopen the app and return to the conversation. Shutdown only exits, no relaunch.',
+      'ops.restart': '↻ Restart app',
+      'ops.shutdown': '⏻ Quit entirely',
+      'ops.restart.unavailable': 'Not a restartable desktop build: {message}',
+      'ops.restart.armed': 'Click again to confirm restart',
+      'ops.shutdown.armed': 'Click again to confirm quit',
+      'ops.restart.done': 'Submitted — this page will disconnect.',
+      'ops.log': 'Log: {path}',
+
+      'ops.section.cookies': 'Cookie health',
+      'ops.cookies.hint': 'Each launch adds one dsh-auth-*; around {crash} the handshake fails and the app loops. To be safe it clears at {limit}, half that. With dsh-purge the name no longer tracks the port, so the count stays at 1 and never grows — that is healthy; use "launches" as the restart counter. The live jar is locked by Chromium, so it is only read and cleared in the shutdown window of a restart.',
+      'ops.cookies.launches': 'Launched {n} times',
+      'ops.cookies.count': 'Last measured {n} cookies',
+      'ops.cookies.unknown': 'Not measured yet',
+      'ops.cookies.level.ok': 'Healthy',
+      'ops.cookies.level.warn': 'Time to clear',
+      'ops.cookies.level.unknown': 'Unknown',
+      'ops.cookies.stale': 'Not from this launch',
+      'ops.cookies.measure': 'Try to measure',
+      'ops.cookies.clear': 'Clear & restart',
+      'ops.cookies.clearArmed': 'Click again to confirm clear',
+      'ops.cookies.measured': 'Measured OK',
+      'ops.cookies.locked': 'Cannot read the jar while running; it will be measured at the next restart.',
+      'ops.cookies.purgeNote': 'With dsh-purge it stays at 1 — no maintenance needed.',
+
+      'ops.section.cleanup': 'Temp-file cleanup',
+      'ops.cleanup.hint': 'The temp dir piles up subprocess dirs, spill files and compile caches. Three tiers: safe entries clear anytime, caution entries cost time to rebuild, danger entries are the runner\'s own working dirs — deleting one in use breaks the terminal, so they are off by default.',
+      'ops.cleanup.scan': '↻ Scan',
+      'ops.cleanup.scanning': 'Scanning…',
+      'ops.cleanup.empty': 'Nothing to clean.',
+      'ops.cleanup.tier.safe': 'Safe',
+      'ops.cleanup.tier.caution': 'Caution',
+      'ops.cleanup.tier.danger': 'Danger',
+      'ops.cleanup.total': '{count} items · {size}',
+      'ops.cleanup.delete': 'Delete selected ({count})',
+      'ops.cleanup.deleted': 'Deleted {count} items, freed {size}',
+      'ops.cleanup.reason': 'Still in use in the last {n} min',
+
+      'ops.section.archived': 'Archived-conversation cleanup',
+      'ops.archived.hint': 'Archiving only marks a session; not one byte is removed, so it still costs space. This lists what each archived conversation really costs. Restore (reversible) or delete permanently (irreversible).',
+      'ops.archived.scan': '↻ Read archive',
+      'ops.archived.scanning': 'Reading…',
+      'ops.archived.empty': 'No archived conversations.',
+      'ops.archived.orphan': 'Data no longer on disk',
+      'ops.archived.total': '{count} items · {size} · {orphans} leftovers',
+      'ops.archived.unarchive': 'Restore',
+      'ops.archived.delete': 'Delete data',
+      'ops.archived.deleteArmed': 'Click again to confirm delete',
+      'ops.archived.deleted': 'Deleted {count} conversations, freed {size}',
+      'ops.archived.restored': 'Restored {count} conversations',
+      'ops.archived.select': 'Select conversations to act on',
+      'ops.archived.unreadable': 'Workspace service not ready.',
+      'ops.common.selected': '{n} selected',
+      'ops.common.busy': 'Working…',
 
       'ledger.heading': 'Refusal ledger',
       'ledger.hint': 'Only refusals are recorded. In observation mode none of these actually ran — this page is the answer to "what would have been stopped".',
@@ -338,6 +458,23 @@ window.__ModuleLoader__.load({
       return body;
     }
 
+    /**
+     * State-changing ops call: every POST carries the custom control header the
+     * Host requires. A cross-site form cannot set it, which is the whole point.
+     */
+    async function postOps(path, payload) {
+      const response = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json', 'x-dsh-turnguard-control': '1' },
+        body: JSON.stringify(payload ?? {}),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`);
+      return body;
+    }
+
     /** Fill `{name}` slots without depending on the locale service's own syntax. */
     function fill(text, vars) {
       if (vars === undefined || vars === null) return String(text ?? '');
@@ -360,6 +497,19 @@ window.__ModuleLoader__.load({
       const when = new Date(String(stamp ?? ''));
       if (Number.isNaN(when.getTime())) return String(stamp ?? '');
       return when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    }
+
+    /** Human-readable byte count. */
+    function formatBytes(value) {
+      let bytes = Number(value ?? 0);
+      if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let index = 0;
+      while (bytes >= 1024 && index < units.length - 1) {
+        bytes /= 1024;
+        index += 1;
+      }
+      return `${bytes.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
     }
 
     /**
@@ -588,6 +738,44 @@ window.__ModuleLoader__.load({
   border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2);
   font-size: 11.5px; color: var(--dsw-alias-label-secondary);
   display: flex; flex-direction: column; gap: 4px; }
+
+/* Desktop operations ---------------------------------------------------- */
+.tgOpsSection { border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.tgOpsSecHead { font-size: 12px; font-weight: 600; }
+.tgOpsLine { font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+.tgOpsGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin-top: 4px; }
+.tgOpsStat { border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.tgOpsStatNum { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tgOpsStatNum[data-level='warn'] { color: var(--dsw-alias-state-warn-primary); }
+.tgOpsStatNum[data-level='ok'] { color: var(--dsw-alias-state-success-primary); }
+.tgOpsStatLabel { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.tgOpsActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.tgOpsBtn { appearance: none; font: inherit; font-size: 11.5px; cursor: pointer;
+  padding: 4px 10px; border-radius: 7px; border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); }
+.tgOpsBtn:hover { background: var(--dsw-alias-bg-layer-2); }
+.tgOpsBtn:disabled { opacity: 0.5; cursor: default; }
+.tgOpsBtn[data-danger='1'] { border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary); }
+.tgOpsBtn[data-armed='1'] { background: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-bg-base); }
+.tgOpsList { margin-top: 6px; border-top: 1px solid var(--dsw-alias-border-l1);
+  max-height: 260px; overflow-y: auto; }
+.tgOpsRow { display: flex; align-items: center; gap: 8px; padding: 5px 2px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 11.5px; }
+.tgOpsRowName { flex: 1 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.tgOpsRowMeta { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+.tgOpsRow[data-toggled='off'] { opacity: 0.5; }
+.tgOpsTier { font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1); }
+.tgOpsTier[data-tier='danger'] { color: var(--dsw-alias-state-error-primary); }
+.tgOpsTier[data-tier='caution'] { color: var(--dsw-alias-state-warn-primary); }
+.tgOpsCheck { width: 14px; height: 14px; cursor: pointer; }
+.tgOpsHeadRow { display: flex; align-items: center; gap: 8px; font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary); padding: 4px 2px; }
 `;
 
     // ---------------------------------------------------------------------------
@@ -714,6 +902,409 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------------------
     // The side panel.
     // ---------------------------------------------------------------------------
+
+    /**
+     * Desktop operations pane: restart/shutdown, cookie health, temp cleanup and
+     * archived conversations. Self-contained — it owns its own reads and writes so
+     * the already-large panel page does not grow another six states. Every `postOps`
+     * call carries the control header; destructive ones also carry the literal word.
+     */
+    function OpsPane(props) {
+      const t = props.t;
+      const say = props.say;
+
+      const [restart, setRestart] = useState(null);
+      const [cookies, setCookies] = useState(null);
+      const [cleanup, setCleanup] = useState(null);
+      const [archived, setArchived] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [restartArmed, setRestartArmed] = useState(false);
+      const [shutdownArmed, setShutdownArmed] = useState(false);
+      const [clearArmed, setClearArmed] = useState(false);
+      const [cleanupSel, setCleanupSel] = useState(() => new Set());
+      const [archiveSel, setArchiveSel] = useState(() => new Set());
+      const [archiveDeleteArmed, setArchiveDeleteArmed] = useState(false);
+      const armTimer = useRef(null);
+
+      const loadAll = useCallback(async () => {
+        setBusy(true);
+        try {
+          const [r, c] = await Promise.all([
+            getJson(`${API}/ops/restart`).catch((e) => ({ ok: false, message: String(e?.message ?? e) })),
+            getJson(`${API}/ops/cookies`).catch(() => null),
+          ]);
+          setRestart(r);
+          setCookies(c);
+        } finally {
+          setBusy(false);
+        }
+      }, []);
+
+      useEffect(() => {
+        loadAll();
+        return () => {
+          if (armTimer.current !== null) clearTimeout(armTimer.current);
+        };
+      }, [loadAll]);
+
+      const arm = (setter) => {
+        setter(true);
+        if (armTimer.current !== null) clearTimeout(armTimer.current);
+        armTimer.current = setTimeout(() => {
+          setRestartArmed(false);
+          setShutdownArmed(false);
+          setClearArmed(false);
+          setArchiveDeleteArmed(false);
+        }, 4000);
+      };
+
+      const doRestart = async () => {
+        if (!restartArmed) return arm(setRestartArmed);
+        setRestartArmed(false);
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/restart`);
+          say(body.message ?? t('ops.restart.done'));
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const doShutdown = async () => {
+        if (!shutdownArmed) return arm(setShutdownArmed);
+        setShutdownArmed(false);
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/shutdown`);
+          say(body.message ?? t('ops.restart.done'));
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const measureCookies = async () => {
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/cookies`, { action: 'measure' });
+          setCookies(body);
+          say(body.measured ? t('ops.cookies.measured') : t('ops.cookies.locked'));
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const clearCookies = async () => {
+        if (!clearArmed) return arm(setClearArmed);
+        setClearArmed(false);
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/cookies`, { action: 'clear' });
+          say(body.message ?? t('ops.restart.done'));
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const scanCleanup = async () => {
+        setBusy(true);
+        try {
+          const body = await getJson(`${API}/ops/cleanup`);
+          setCleanup(body);
+          setCleanupSel(new Set());
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const toggleCleanup = (name) => {
+        setCleanupSel((prev) => {
+          const next = new Set(prev);
+          if (next.has(name)) next.delete(name);
+          else next.add(name);
+          return next;
+        });
+      };
+
+      const deleteCleanup = async () => {
+        const names = Array.from(cleanupSel);
+        if (names.length === 0) return;
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/cleanup`, { confirm: '确认清理', names, tiers: TIER_ALL });
+          setCleanup(body);
+          setCleanupSel(new Set());
+          say(fill(t('ops.cleanup.deleted'), { count: body.freed?.count ?? 0, size: formatBytes(body.freed?.bytes) }));
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const scanArchived = async () => {
+        setBusy(true);
+        try {
+          const body = await getJson(`${API}/ops/archived`);
+          setArchived(body);
+          setArchiveSel(new Set());
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const toggleArchive = (id) => {
+        setArchiveSel((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      };
+
+      const unarchive = async () => {
+        const ids = Array.from(archiveSel);
+        if (ids.length === 0) return;
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/archived`, { action: 'unarchive', ids });
+          say(fill(t('ops.archived.restored'), { count: body.restored?.length ?? 0 }));
+          await scanArchived();
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const deleteArchived = async () => {
+        if (!archiveDeleteArmed) return arm(setArchiveDeleteArmed);
+        setArchiveDeleteArmed(false);
+        const ids = Array.from(archiveSel);
+        if (ids.length === 0) return;
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/archived`, { action: 'delete', confirm: '确认删除', ids });
+          say(fill(t('ops.archived.deleted'), { count: body.freed?.count ?? 0, size: formatBytes(body.freed?.bytes) }));
+          await scanArchived();
+        } catch (problem) {
+          say(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      // Cookie card ------------------------------------------------------------
+      const cookieLevel = cookies?.level ?? 'unknown';
+      const cookieCount = Number.isInteger(cookies?.cookies) ? cookies.cookies : null;
+      const cookieCard = h(
+        'div',
+        { className: 'tgOpsSection' },
+        h('div', { className: 'tgOpsSecHead' }, t('ops.section.cookies')),
+        h('div', { className: 'tgOpsLine' }, fill(t('ops.cookies.hint'), { crash: cookies?.crashAt ?? 70, limit: cookies?.limit ?? 35 })),
+        h(
+          'div',
+          { className: 'tgOpsGrid' },
+          h(
+            'div',
+            { className: 'tgOpsStat' },
+            h('div', { className: 'tgOpsStatNum', 'data-level': cookieLevel },
+              cookieCount === null ? '—' : String(cookieCount)),
+            h('div', { className: 'tgOpsStatLabel' },
+              cookieCount === null ? t('ops.cookies.unknown') : t('ops.cookies.level.' + cookieLevel)),
+          ),
+          h(
+            'div',
+            { className: 'tgOpsStat' },
+            h('div', { className: 'tgOpsStatNum' }, String(cookies?.launches ?? 0)),
+            h('div', { className: 'tgOpsStatLabel' }, fill(t('ops.cookies.launches'), { n: '' })),
+          ),
+        ),
+        cookies?.stale === true ? h('div', { className: 'tgOpsLine' }, t('ops.cookies.stale')) : null,
+        h(
+          'div',
+          { className: 'tgOpsActions' },
+          h('button', { className: 'tgOpsBtn', type: 'button', disabled: busy, onClick: measureCookies }, t('ops.cookies.measure')),
+          h('button', {
+            className: 'tgOpsBtn', type: 'button', disabled: busy,
+            'data-danger': '1', 'data-armed': clearArmed ? '1' : '0', onClick: clearCookies,
+          }, clearArmed ? t('ops.cookies.clearArmed') : t('ops.cookies.clear')),
+        ),
+      );
+
+      // Restart card -----------------------------------------------------------
+      const restartOk = restart?.ok === true;
+      const restartCard = h(
+        'div',
+        { className: 'tgOpsSection' },
+        h('div', { className: 'tgOpsSecHead' }, t('ops.section.restart')),
+        h('div', { className: 'tgOpsLine' },
+          restartOk ? t('ops.restart.hint') : fill(t('ops.restart.unavailable'), {
+            message: String(restart?.message ?? (restart === null ? '' : '—')),
+          })),
+        restart?.logPath ? h('div', { className: 'tgOpsLine' }, fill(t('ops.log'), { path: restart.logPath })) : null,
+        h(
+          'div',
+          { className: 'tgOpsActions' },
+          h('button', {
+            className: 'tgOpsBtn', type: 'button', disabled: busy || !restartOk,
+            'data-armed': restartArmed ? '1' : '0', onClick: doRestart,
+          }, restartArmed ? t('ops.restart.armed') : t('ops.restart')),
+          h('button', {
+            className: 'tgOpsBtn', type: 'button', disabled: busy || !restartOk,
+            'data-danger': '1', 'data-armed': shutdownArmed ? '1' : '0', onClick: doShutdown,
+          }, shutdownArmed ? t('ops.shutdown.armed') : t('ops.shutdown')),
+        ),
+      );
+
+      // Cleanup card -----------------------------------------------------------
+      const cleanupGroups = Array.isArray(cleanup?.groups) ? cleanup.groups : [];
+      const cleanupRows = [];
+      for (const group of cleanupGroups) {
+        for (const rule of Array.isArray(group.rules) ? group.rules : []) {
+          for (const item of Array.isArray(rule.items) ? rule.items : []) {
+            cleanupRows.push({ ...item, tier: group.tier, label: rule.label });
+          }
+        }
+      }
+      const cleanupCard = h(
+        'div',
+        { className: 'tgOpsSection' },
+        h('div', { className: 'tgOpsSecHead' }, t('ops.section.cleanup')),
+        h('div', { className: 'tgOpsLine' }, t('ops.cleanup.hint')),
+        h(
+          'div',
+          { className: 'tgOpsActions' },
+          h('button', { className: 'tgOpsBtn', type: 'button', disabled: busy, onClick: scanCleanup },
+            busy ? t('ops.cleanup.scanning') : t('ops.cleanup.scan')),
+        ),
+        cleanup !== null && cleanupRows.length === 0 ? h('div', { className: 'tgEmpty' }, t('ops.cleanup.empty')) : null,
+        cleanupRows.length > 0
+          ? h(
+              'div',
+              null,
+              h('div', { className: 'tgOpsHeadRow' },
+                fill(t('ops.cleanup.total'), {
+                  count: cleanup?.totals?.count ?? 0,
+                  size: formatBytes(cleanup?.totals?.bytes),
+                }),
+              ),
+              h(
+                'div',
+                { className: 'tgOpsList' },
+                cleanupRows.map((row) =>
+                  h(
+                    'label',
+                    { className: 'tgOpsRow', key: row.name, 'data-toggled': row.deletable ? 'on' : 'off' },
+                    h('input', {
+                      className: 'tgOpsCheck', type: 'checkbox', checked: cleanupSel.has(row.name),
+                      disabled: !row.deletable, onChange: () => toggleCleanup(row.name),
+                    }),
+                    h('span', { className: 'tgOpsTier', 'data-tier': row.tier }, t('ops.cleanup.tier.' + row.tier)),
+                    h('span', { className: 'tgOpsRowName', title: row.label ?? '' }, row.name),
+                    h('span', { className: 'tgOpsRowMeta' }, formatBytes(row.bytes)),
+                  ),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'tgOpsActions' },
+                h('button', {
+                  className: 'tgOpsBtn', type: 'button', disabled: busy || cleanupSel.size === 0,
+                  onClick: deleteCleanup,
+                }, fill(t('ops.cleanup.delete'), { count: cleanupSel.size })),
+              ),
+            )
+          : null,
+      );
+
+      // Archived card ----------------------------------------------------------
+      const archiveItems = Array.isArray(archived?.items) ? archived.items : [];
+      const archivedCard = h(
+        'div',
+        { className: 'tgOpsSection' },
+        h('div', { className: 'tgOpsSecHead' }, t('ops.section.archived')),
+        h('div', { className: 'tgOpsLine' }, t('ops.archived.hint')),
+        h(
+          'div',
+          { className: 'tgOpsActions' },
+          h('button', { className: 'tgOpsBtn', type: 'button', disabled: busy, onClick: scanArchived },
+            busy ? t('ops.archived.scanning') : t('ops.archived.scan')),
+        ),
+        archived?.ok === false ? h('div', { className: 'tgOpsLine' }, t('ops.archived.unreadable')) : null,
+        archived?.ok !== false && archiveItems.length === 0 && archived !== null
+          ? h('div', { className: 'tgEmpty' }, t('ops.archived.empty'))
+          : null,
+        archiveItems.length > 0
+          ? h(
+              'div',
+              null,
+              h('div', { className: 'tgOpsHeadRow' },
+                fill(t('ops.archived.total'), {
+                  count: archived?.totals?.count ?? 0,
+                  size: formatBytes(archived?.totals?.bytes),
+                  orphans: archived?.totals?.orphans ?? 0,
+                }),
+              ),
+              h(
+                'div',
+                { className: 'tgOpsList' },
+                archiveItems.map((row) =>
+                  h(
+                    'label',
+                    { className: 'tgOpsRow', key: row.sessionId },
+                    h('input', {
+                      className: 'tgOpsCheck', type: 'checkbox', checked: archiveSel.has(row.sessionId),
+                      onChange: () => toggleArchive(row.sessionId),
+                    }),
+                    h('span', { className: 'tgOpsRowName', title: row.sessionId },
+                      row.title ?? (row.workspace ? `${row.workspace} · ${row.sessionId}` : row.sessionId)),
+                    row.orphan ? h('span', { className: 'tgOpsTier', 'data-tier': 'danger' }, t('ops.archived.orphan')) : null,
+                    h('span', { className: 'tgOpsRowMeta' }, formatBytes(row.bytes)),
+                  ),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'tgOpsActions' },
+                h('button', {
+                  className: 'tgOpsBtn', type: 'button', disabled: busy || archiveSel.size === 0,
+                  onClick: unarchive,
+                }, t('ops.archived.unarchive')),
+                h('button', {
+                  className: 'tgOpsBtn', type: 'button', disabled: busy || archiveSel.size === 0,
+                  'data-danger': '1', 'data-armed': archiveDeleteArmed ? '1' : '0', onClick: deleteArchived,
+                }, archiveDeleteArmed ? t('ops.archived.deleteArmed') : t('ops.archived.delete')),
+              ),
+            )
+          : null,
+      );
+
+      return h(
+        'div',
+        { className: 'tgCard' },
+        h('div', { className: 'tgCardHead' }, h('div', { className: 'tgH' }, t('ops.heading'))),
+        h('div', { className: 'tgHint', style: { marginTop: '2px', marginBottom: '6px' } }, t('ops.hint')),
+        restartCard,
+        cookieCard,
+        cleanupCard,
+        archivedCard,
+      );
+    }
+
+    /** All three tiers, in the order the cleanup module owns them. */
+    const TIER_ALL = ['safe', 'caution', 'danger'];
 
     /** One level of scope: a label, an optional note, and three buttons. */
     function ScopeRow(props) {
@@ -1154,6 +1745,7 @@ window.__ModuleLoader__.load({
         ['hosts', t('tabs.hosts'), ''],
         ['tools', t('tabs.tools'), ''],
         ['ledger', t('tabs.ledger'), ''],
+        ['ops', t('tabs.ops'), ''],
       ];
 
       return h(
@@ -1858,6 +2450,9 @@ window.__ModuleLoader__.load({
                 : null,
             ),
           ),
+
+          // Desktop operations ------------------------------------------------
+          pane('ops', h(OpsPane, { t, say })),
 
           toast === '' ? null : h('div', { className: 'tgToast' }, toast),
         ),

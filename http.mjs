@@ -20,8 +20,17 @@ import { BUDGET_FIELDS } from './budget.mjs';
 /** Everything the panel talks to. */
 export const BASE_PATH = '/dsh-turnguard/api';
 
+/** Custom header a state-changing ops POST must carry; a cross-site form cannot set it. */
+export const CONTROL_HEADER = 'x-dsh-turnguard-control';
+/** The exact word a temp-cleanup delete must carry. */
+export const CLEANUP_CONFIRM = '确认清理';
+/** The exact word an archived-session delete must carry (kept in sync with the module). */
+export const DELETE_CONFIRM = '确认删除';
+
 /** The most body a request may carry. Every body here is three short fields. */
 const BODY_LIMIT = 64 * 1024;
+/** Archived/temp listings carry more rows, but still bounded. */
+const LIST_BODY_LIMIT = 256 * 1024;
 
 /**
  * The limit keys the gate actually reads.
@@ -75,14 +84,15 @@ export function hostAccepted(header, allowedHosts) {
  * Read and parse a request body, with a ceiling.
  *
  * @param req - the Node request.
+ * @param limit - maximum body bytes (defaults to BODY_LIMIT).
  * @returns the object, or null when absent, oversized, or not an object.
  */
-export async function readJsonBody(req) {
+export async function readJsonBody(req, limit = BODY_LIMIT) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > BODY_LIMIT) return null;
+    if (size > limit) return null;
     chunks.push(chunk);
   }
   if (size === 0) return null;
@@ -566,6 +576,63 @@ export async function handle(request, api) {
     return { status: 200, body: { ok: true, ...(await api.tools()) } };
   }
 
+  // ---- Desktop operations (control header required for every write) --------
+  const hasControl = (request?.headers?.[CONTROL_HEADER] ?? request?.headers?.[CONTROL_HEADER.toUpperCase()]) !== undefined;
+  if (!hasControl && method === 'POST' && path.startsWith(`${BASE_PATH}/ops/`)) {
+    return { status: 403, body: { ok: false, code: 'no-control-header', message: '缺少控制头，已拒绝。' } };
+  }
+
+  if (path === `${BASE_PATH}/ops/restart`) {
+    if (method === 'GET') return { status: 200, body: api.restartPlan() };
+    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 GET 或 POST。' } };
+    return { status: 202, body: api.restart() };
+  }
+
+  if (path === `${BASE_PATH}/ops/shutdown`) {
+    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 POST。' } };
+    return { status: 202, body: api.shutdown() };
+  }
+
+  if (path === `${BASE_PATH}/ops/cookies`) {
+    if (method === 'GET') return { status: 200, body: api.cookiesHealth() };
+    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 GET 或 POST。' } };
+    const action = String(request?.body?.action ?? 'measure');
+    if (action === 'measure') return { status: 200, body: api.cookiesMeasure() };
+    if (action === 'clear') return { status: 202, body: api.cookiesClear() };
+    return { status: 400, body: { ok: false, code: 'bad-action', message: `未知操作：${action}` } };
+  }
+
+  if (path === `${BASE_PATH}/ops/cleanup`) {
+    if (method === 'GET') return { status: 200, body: await api.cleanupScan() };
+    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 GET 或 POST。' } };
+    if (request?.body?.confirm !== CLEANUP_CONFIRM) {
+      return { status: 400, body: { ok: false, code: 'no-confirm', message: `删除请求必须带 confirm="${CLEANUP_CONFIRM}"。` } };
+    }
+    const names = Array.isArray(request?.body?.names) ? request.body.names : [];
+    if (names.length === 0) return { status: 400, body: { ok: false, code: 'no-names', message: '没有指定要删除的条目。' } };
+    const tiers = Array.isArray(request?.body?.tiers) && request.body.tiers.length > 0 ? request.body.tiers : ['safe'];
+    return { status: 200, body: await api.cleanupRemove(names, tiers) };
+  }
+
+  if (path === `${BASE_PATH}/ops/archived`) {
+    if (method === 'GET') {
+      const brief = String(request?.query?.brief ?? '') === '1';
+      return { status: 200, body: await api.archivedScan(brief) };
+    }
+    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 GET 或 POST。' } };
+    const ids = Array.isArray(request?.body?.ids) ? request.body.ids.filter((id) => typeof id === 'string' && id !== '') : [];
+    if (ids.length === 0) return { status: 400, body: { ok: false, code: 'no-ids', message: '没有指定要处理的会话。' } };
+    const action = String(request?.body?.action ?? '');
+    if (action === 'unarchive') return { status: 200, body: await api.archivedUnarchive(ids) };
+    if (action !== 'delete') {
+      return { status: 400, body: { ok: false, code: 'bad-action', message: '未知操作，只支持 unarchive 和 delete。' } };
+    }
+    if (request?.body?.confirm !== DELETE_CONFIRM) {
+      return { status: 400, body: { ok: false, code: 'no-confirm', message: `删除请求必须带 confirm="${DELETE_CONFIRM}"。` } };
+    }
+    return { status: 200, body: await api.archivedDelete(ids) };
+  }
+
   return { status: 404, body: { ok: false, message: '没有这个地址。' } };
 }
 
@@ -602,13 +669,14 @@ export function createHandler(options) {
 
     let body = null;
     if (String(req.method ?? '').toUpperCase() === 'POST') {
-      body = await readJsonBody(req);
+      const limit = url.pathname.startsWith(`${BASE_PATH}/ops/`) ? LIST_BODY_LIMIT : BODY_LIMIT;
+      body = await readJsonBody(req, limit);
       if (body === null) return send(400, { ok: false, message: '请求体不是 JSON，或太大了。' });
     }
 
     const query = Object.fromEntries(url.searchParams.entries());
     try {
-      const result = await handle({ method: req.method, path: url.pathname, query, body }, api);
+      const result = await handle({ method: req.method, path: url.pathname, query, body, headers: req.headers }, api);
       return send(result.status, result.body);
     } catch (error) {
       // The panel failing must never look like the API agreeing.
