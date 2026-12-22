@@ -287,7 +287,7 @@ test('gate 3: at the first-draft line an exec turn is denied before the caps', (
 test('gate 4: a read-only turn past its cap is denied', () => {
   const spent = {
     ...execBudget(),
-    used: { ...execBudget().used, readonlySteps: 8 },
+    used: { ...execBudget().used, readonlySteps: 24 },
   };
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
@@ -307,7 +307,7 @@ test('gate 5: time, steps, and output caps each deny', () => {
   );
   assert.equal(decideHardGate({ tool: 'write', args: { file_path: 'C:\\w\\o' }, mode: 'exec', config: CONFIG, budget: outOfTime, now: NOW }).gate, 'hardCap');
 
-  const outOfSteps = { ...execBudget(), used: { ...execBudget().used, steps: 30 } };
+  const outOfSteps = { ...execBudget(), used: { ...execBudget().used, steps: 120 } };
   assert.equal(decideHardGate({ tool: 'write', args: { file_path: 'C:\\w\\o' }, mode: 'exec', config: CONFIG, budget: outOfSteps, now: NOW }).rule, 'gate:hard-cap');
 
   const noOutput = withLimits(execBudget(), { outputGoal: 1 });
@@ -444,7 +444,7 @@ test('spendStep counts reads in both counters and acts in steps only', () => {
 });
 
 test('remainingOf and the hard cap agree at zero', () => {
-  const spent = { ...execBudget(), used: { ...execBudget().used, steps: 30 } };
+  const spent = { ...execBudget(), used: { ...execBudget().used, steps: 120 } };
   assert.equal(remainingOf(spent, NOW).steps, 0);
 });
 

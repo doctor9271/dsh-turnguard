@@ -48,6 +48,7 @@ import {
   pruneBudgetSessions,
   readBudgetState,
   remainingOf,
+  reviveStaleBudget,
   withPreset,
   withBudgetSession,
   writeBudgetState,
@@ -216,8 +217,11 @@ function launchHelper(plan, options = {}) {
     clearCookiesOnRestart: options.clearCookiesOnRestart === true,
     shutdown: options.shutdown === true,
   });
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
+  // Electron's exe only runs a .mjs as a plain Node script when this flag is set.
+  // Deleting it made the exe treat the helper as a GUI entry: helper never ran,
+  // so the panel showed "正在重启" forever and nothing happened. Keep this in
+  // sync with the original dafeiyu-panel (index.js:222).
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   const child = spawn(process.execPath, [helper, payload], {
     detached: true,
     stdio: 'ignore',
@@ -487,9 +491,14 @@ export function record(entry) {
  */
 function budgetRecord(rootId, now = Date.now()) {
   const raw = budgetState?.sessions?.[rootId];
-  return raw === undefined
-    ? freshSessionBudget(config, rootId === '' ? config?.budget?.defaultPreset : config?.budget?.defaultPreset, now)
-    : normalizeSessionBudget(raw, config, now);
+  if (raw === undefined) {
+    return freshSessionBudget(config, config?.budget?.defaultPreset, now);
+  }
+  // A record restored from disk can carry a startedAt from days ago (the budget
+  // file keeps 200 sessions for 30 days). elapsedSec would then read days and
+  // deny the very first call as "本轮总时长已到顶". Revive it as a fresh turn
+  // under the same preset/limits/authorisation before normalising.
+  return normalizeSessionBudget(reviveStaleBudget(raw, config, now), config, now);
 }
 
 /** Persist one session's budget record (copy-on-write). */

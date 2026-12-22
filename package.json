@@ -1,6 +1,6 @@
 {
   "name": "dsh-turnguard",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "type": "module",
   "description": "A three-position execution gate for DeepSeek Harness plus a desktop operations panel — read-only / execute / full moved only by a person, and restart / cookie-health / temp-cleanup / archived-session tools for the local machine.",
   "author": "doctor9271",

@@ -196,7 +196,10 @@ test('each slot is registered through inject, so a missing one is survivable', (
   const { ctx, slots } = fakeCtx();
   react.apply(ctx);
   const wrapped = slots.filter((entry) => entry.deferred === true).map((entry) => entry.name);
-  assert.deepEqual(wrapped, ['conversation.input.left', 'sidebar.panellist', 'main']);
+  assert.deepEqual(wrapped, [
+    'conversation.input.left', 'sidebar.panellist', 'main',
+    'conversation.session.header.utilities',
+  ]);
 });
 
 test('every registration carries the locale namespace', () => {
@@ -393,6 +396,67 @@ test('both dictionaries describe the grouped tool page in full', () => {
     for (const key of ['tools.group.builtin', 'tools.decided', 'tools.undecided',
       'tools.disk.write', 'tools.disk.readonly', 'tools.disk.unknown',
       'tools.zhMissing', 'tools.basis', 'tools.applyGroup']) {
+      assert.equal(typeof entry.dict[key], 'string', `${entry.id} lacks ${key}`);
+    }
+  }
+});
+
+test('the header ops slot lives in the session utilities, at the right end', () => {
+  // Refresh / restart / shutdown must be reachable without opening the panel. The
+  // utilities slot is right-aligned and ascending, so a high order is the top-right.
+  const { react } = load();
+  const { ctx, slots } = fakeCtx();
+  react.apply(ctx);
+  const ops = registrationsOf(slots).find(
+    (entry) => entry.name === 'conversation.session.header.utilities',
+  );
+  assert.ok(ops, 'the header ops slot must be registered');
+  assert.equal(ops.id, 'turnguard/ops');
+  assert.ok(ops.order > -5, 'the ops must sit to the right of the schedule/session entries');
+});
+
+test('the header ops are one component reused in the panel and the slot', () => {
+  // A single component means the two-click arm and the control header cannot drift.
+  const { react } = load();
+  const { ctx, slots } = fakeCtx();
+  react.apply(ctx);
+  const slotOps = registrationsOf(slots).find(
+    (entry) => entry.name === 'conversation.session.header.utilities',
+  ).component;
+  assert.ok(SOURCE.includes('function HeaderOps(props)'), 'the shared header component must exist');
+  assert.ok(SOURCE.includes('h(HeaderOps, { t })'), 'the panel header must mount it too');
+  // The slot passes no props, so the component must tolerate an absent `t`.
+  assert.ok(/const t = typeof props\.t === 'function'/.test(SOURCE), 'slot mount must fall back for t');
+  assert.equal(typeof slotOps, 'function');
+});
+
+test('refresh reloads the document while restart/shutdown carry the control header', () => {
+  const start = SOURCE.indexOf('function HeaderOps(props)');
+  const body = SOURCE.slice(start, SOURCE.indexOf('// The side panel.', start));
+  assert.ok(body.includes('window.location.reload()'), 'refresh must reload the client');
+  assert.ok(body.includes("postOps(`${API}/ops/${which}`)"), 'restart/shutdown go through the control-header helper');
+  assert.ok(body.includes('setTimeout(() => {') && body.includes('}, 4000)'), 'the two-step arm disarms itself');
+});
+
+test('both cleanup lists have a select-all that respects deletable rows', () => {
+  // The temporary-file and archived lists can run to dozens of rows; without a
+  // select-all the only way to clear them was to tick each one by hand.
+  assert.ok(SOURCE.includes('const toggleAllCleanup = (rows) =>'), 'cleanup select-all must exist');
+  assert.ok(SOURCE.includes('const toggleAllArchive = (rows) =>'), 'archive select-all must exist');
+  assert.ok(SOURCE.includes('rows.filter((row) => row.deletable)'), 'cleanup select-all must skip non-deletable rows');
+  assert.equal(SOURCE.match(/onChange: \(\) => toggleAllCleanup\(cleanupRows\)/g)?.length, 1);
+  assert.equal(SOURCE.match(/onChange: \(\) => toggleAllArchive\(archiveItems\)/g)?.length, 1);
+  assert.ok(SOURCE.includes("className: 'tgOpsAll'"), 'the select-all control must render');
+});
+
+test('both dictionaries describe the header ops and select-all', () => {
+  const { react } = load();
+  const { ctx, localeRegistrations } = fakeCtx();
+  react.apply(ctx);
+  for (const entry of localeRegistrations) {
+    for (const key of ['ops.refresh', 'ops.refresh.title', 'ops.restart.short',
+      'ops.restart.armed', 'ops.shutdown.short', 'ops.shutdown.armed',
+      'ops.selectAll', 'ops.restart.done']) {
       assert.equal(typeof entry.dict[key], 'string', `${entry.id} lacks ${key}`);
     }
   }

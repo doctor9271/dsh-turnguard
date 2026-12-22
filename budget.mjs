@@ -135,6 +135,42 @@ export function normalizeSessionBudget(raw, config, now = Date.now()) {
   };
 }
 
+/**
+ * A restored session record can carry a `startedAt` from days ago: the budget
+ * file deliberately keeps 200 sessions for 30 days, and a machine that was
+ * asleep or a plugin that was reinstalled leaves old records behind. Reading
+ * such a record back makes `elapsedSec = now - startedAt` enormous, so the very
+ * first tool call of the new turn is denied as "本轮总时长已到顶" and the person
+ * sees "才几步就没预算了". A turn whose start is older than any configured
+ * budget (twice the largest totalSec, with a 6h floor) is not a live turn —
+ * open a fresh one under the same preset, custom limits and authorisation.
+ *
+ * @param raw - the record as read from disk.
+ * @param config - config carrying budget presets.
+ * @param now - current time in ms.
+ * @returns the record unchanged if still live, else a fresh-turn record.
+ */
+export function reviveStaleBudget(raw, config, now = Date.now()) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const startedAt = Number(raw.startedAt);
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return raw;
+  const presets = config?.budget?.presets ?? {};
+  const maxTotalSec = Math.max(0, ...Object.values(presets).map((p) => Number(p?.totalSec) || 0));
+  const spanMs = Math.max(6 * 60 * 60 * 1000, maxTotalSec * 1000 * 2);
+  if (now - startedAt <= spanMs) return raw;
+  const fresh = freshSessionBudget(config, raw.preset, now);
+  const custom = raw.custom === true;
+  return {
+    ...fresh,
+    auth: raw.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
+    execScope: Array.isArray(raw.execScope)
+      ? raw.execScope.filter((v) => typeof v === 'string' && v !== '')
+      : [],
+    custom,
+    limits: custom ? { ...fresh.limits, ...(raw.limits ?? {}) } : fresh.limits,
+  };
+}
+
 /** Seed a budget file from the session ids already present in `state.json`. */
 export function migrateFromState(state, config, now = Date.now()) {
   const next = defaultBudgetState();

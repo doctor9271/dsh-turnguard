@@ -88,9 +88,9 @@ export const MODE_PRESETS = /** @type {const} */ ({
 export function defaultBudgetConfig() {
   return {
     presets: {
-      quick: { totalSec: 180, firstDraftSec: 60, steps: 12, readonlyCap: 6, outputGoal: 1 },
-      standard: { totalSec: 600, firstDraftSec: 180, steps: 30, readonlyCap: 8, outputGoal: 1 },
-      long: { totalSec: 2400, firstDraftSec: 480, steps: 80, readonlyCap: 12, outputGoal: 1 },
+      quick: { totalSec: 900, firstDraftSec: 180, steps: 40, readonlyCap: 12, outputGoal: 1 },
+      standard: { totalSec: 3600, firstDraftSec: 600, steps: 120, readonlyCap: 24, outputGoal: 1 },
+      long: { totalSec: 10800, firstDraftSec: 1800, steps: 320, readonlyCap: 48, outputGoal: 1 },
     },
     defaultPreset: BUDGET_DEFAULT_PRESET,
     // 8.4.1: a consult/read-only question with no first conclusion by this line

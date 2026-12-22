@@ -261,7 +261,7 @@ test('a budget patch stores valid numbers and reports bad ones without writing t
   assert.deepEqual(budget.autonomousTools, ['memory_', 'my bot_']);
   assert.equal(budget.presets.quick.totalSec, 240);
   assert.equal(budget.presets.quick.steps, 20);
-  assert.equal(budget.presets.quick.readonlyCap, 6, 'the ignored field keeps its old value');
+  assert.equal(budget.presets.quick.readonlyCap, 12, 'the ignored field keeps its old value');
   assert.equal('bogus' in budget.presets, false);
 });
 
@@ -333,7 +333,7 @@ test('the budget view carries the mode, its presets and the presets this mode of
   assert.equal(view.mode, 'read');
   assert.deepEqual(view.offered, ['quick', 'standard']);
   assert.deepEqual(Object.keys(view.presets), ['quick', 'standard', 'long']);
-  assert.equal(view.presets.standard.totalSec, 600);
+  assert.equal(view.presets.standard.totalSec, 3600);
 });
 
 test('an exec-mode budget view offers all three presets', () => {

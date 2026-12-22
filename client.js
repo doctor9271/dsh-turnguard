@@ -80,6 +80,12 @@ window.__ModuleLoader__.load({
       'ops.restart.done': '已提交，页面即将断开。',
       'ops.log': '日志：{path}',
 
+      'ops.refresh': '刷新',
+      'ops.refresh.title': '重载页面（应用不退出）',
+      'ops.restart.short': '重启',
+      'ops.shutdown.short': '退出',
+      'ops.selectAll': '全选',
+
       'ops.section.cookies': 'Cookie 健康',
       'ops.cookies.hint': '启动一次就多一条 dsh-auth-*，攒到约 {crash} 条就会握手失败、反复崩溃。为防忘记，到 {limit} 条就提前清理。装了 dsh-purge 后 cookie 名不再随端口变化，恒为 1 条、不会增长——那是正常现象，重启次数看「已启动」。运行中的库被 Chromium 独占，只在重启的关机窗口才读得到、清得掉。',
       'ops.cookies.launches': '已启动 {n} 次',
@@ -209,6 +215,16 @@ window.__ModuleLoader__.load({
       'limits.consultToggle': '启用咨询态首响线',
       'limits.autonomous': '自主运行工具（前缀，每行一个）',
       'limits.autonomousHint': '这些工具是后台自主任务（如记忆整理），不计入步数/首响线等对话预算；路径与安装闸仍拦。',
+      'limits.budgetHeading': '预算额度（可自设）',
+      'limits.budgetHint': '三档各自的总时长、首版线、步数、只读上限、产出目标都由你定，负数或空值会被忽略并保留原值。',
+      'limits.preset.quick': '快速档',
+      'limits.preset.standard': '标准档',
+      'limits.preset.long': '长任务档',
+      'limits.field.totalSec': '总时长（秒）',
+      'limits.field.firstDraftSec': '首版线（秒）',
+      'limits.field.steps': '步数上限',
+      'limits.field.readonlyCap': '只读步数上限',
+      'limits.field.outputGoal': '产出目标数',
       'limits.save': '保存',
 
       'dryrun.title': '观察模式',
@@ -272,6 +288,12 @@ window.__ModuleLoader__.load({
       'ops.shutdown.armed': 'Click again to confirm quit',
       'ops.restart.done': 'Submitted — this page will disconnect.',
       'ops.log': 'Log: {path}',
+
+      'ops.refresh': 'Refresh',
+      'ops.refresh.title': 'Reload page (app stays up)',
+      'ops.restart.short': 'Restart',
+      'ops.shutdown.short': 'Quit',
+      'ops.selectAll': 'Select all',
 
       'ops.section.cookies': 'Cookie health',
       'ops.cookies.hint': 'Each launch adds one dsh-auth-*; around {crash} the handshake fails and the app loops. To be safe it clears at {limit}, half that. With dsh-purge the name no longer tracks the port, so the count stays at 1 and never grows — that is healthy; use "launches" as the restart counter. The live jar is locked by Chromium, so it is only read and cleared in the shutdown window of a restart.',
@@ -402,6 +424,16 @@ window.__ModuleLoader__.load({
       'limits.consultToggle': 'Enable consult first-response line',
       'limits.autonomous': 'Autonomous tools (prefix, one per line)',
       'limits.autonomousHint': 'These are background chores (e.g. memory upkeep): they skip step/first-response budgets. Path and install gates still apply.',
+      'limits.budgetHeading': 'Budget limits (editable)',
+      'limits.budgetHint': 'Set total time, first-draft line, steps, read-only cap and output goal for each preset. Negative or empty values are ignored and keep the old value.',
+      'limits.preset.quick': 'Quick',
+      'limits.preset.standard': 'Standard',
+      'limits.preset.long': 'Long',
+      'limits.field.totalSec': 'Total time (s)',
+      'limits.field.firstDraftSec': 'First draft line (s)',
+      'limits.field.steps': 'Step cap',
+      'limits.field.readonlyCap': 'Read-only step cap',
+      'limits.field.outputGoal': 'Output goal',
       'limits.save': 'Save',
 
       'dryrun.title': 'Observation mode',
@@ -586,6 +618,20 @@ window.__ModuleLoader__.load({
 .tgHead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .tgTitle { font-size: 16px; font-weight: 600; margin: 0; }
 .tgSub { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+/* Refresh / restart / shutdown, pinned to the right of the panel header and reused
+   as the Session header utility. Compact enough that three keys fit in both places. */
+.tgHeadOps { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.tgHeadOpsBtn { appearance: none; border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer;
+  font: inherit; font-size: 11.5px; line-height: 1.2; padding: 4px 9px; border-radius: 6px;
+  white-space: nowrap; }
+.tgHeadOpsBtn:hover:not(:disabled) { border-color: var(--dsw-alias-brand-primary); }
+.tgHeadOpsBtn:disabled { cursor: not-allowed; opacity: 0.55; }
+.tgHeadOpsBtn[data-armed='1'] { color: var(--dsw-alias-state-warning-primary);
+  border-color: var(--dsw-alias-state-warning-primary); }
+.tgHeadOpsBtn[data-danger='1'] { color: var(--dsw-alias-state-error-primary); }
+.tgHeadOpsNote { flex: 1 1 100%; text-align: right; font-size: 11px;
+  color: var(--dsw-alias-label-secondary); }
 
 /* Tabs. The panel had three stacked cards, and the model tree alone runs past the
    fold once a few providers answer — you scrolled to reach a section you were not
@@ -774,6 +820,8 @@ window.__ModuleLoader__.load({
 .tgOpsTier[data-tier='danger'] { color: var(--dsw-alias-state-error-primary); }
 .tgOpsTier[data-tier='caution'] { color: var(--dsw-alias-state-warn-primary); }
 .tgOpsCheck { width: 14px; height: 14px; cursor: pointer; }
+.tgOpsAll { display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  user-select: none; }
 .tgOpsHeadRow { display: flex; align-items: center; gap: 8px; font-size: 11.5px;
   color: var(--dsw-alias-label-secondary); padding: 4px 2px; }
 `;
@@ -896,6 +944,88 @@ window.__ModuleLoader__.load({
           : null,
         note === '' ? null : h('span', { className: 'tgSwitchNote' }, note),
         error === '' ? null : h('span', { className: 'tgSwitchErr' }, error),
+      );
+    }
+
+    // ---------------------------------------------------------------------------
+    // Desktop ops in the header. The ops card in the panel is only reachable after
+    // you open the plugin; a restart is something you want from the conversation
+    // itself. This one component is mounted twice — in the panel header and in the
+    // Session header utilities slot — so it owns its own state and talks straight to
+    // the Host. Refresh is a plain document reload (the Host stays up, so a new
+    // client bundle is picked up without a restart); restart and shutdown are
+    // two-step and carry the control header, exactly like the ops card. `t` may be
+    // injected by the locale service (slot) or handed down by the page (panel).
+    // ---------------------------------------------------------------------------
+
+    function HeaderOps(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => key;
+      const [ok, setOk] = useState(false);
+      const [restartArmed, setRestartArmed] = useState(false);
+      const [shutdownArmed, setShutdownArmed] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState('');
+      const armTimer = useRef(null);
+      const noteTimer = useRef(null);
+
+      useEffect(() => {
+        getJson(`${API}/ops/restart`)
+          .then((body) => setOk(body?.ok === true))
+          .catch(() => setOk(false));
+        return () => {
+          if (armTimer.current !== null) clearTimeout(armTimer.current);
+          if (noteTimer.current !== null) clearTimeout(noteTimer.current);
+        };
+      }, []);
+
+      const flash = useCallback((text) => {
+        setNote(text);
+        if (noteTimer.current !== null) clearTimeout(noteTimer.current);
+        noteTimer.current = setTimeout(() => setNote(''), TOAST_MS);
+      }, []);
+
+      const arm = (setter) => {
+        setter(true);
+        if (armTimer.current !== null) clearTimeout(armTimer.current);
+        armTimer.current = setTimeout(() => {
+          setRestartArmed(false);
+          setShutdownArmed(false);
+        }, 4000);
+      };
+
+      const fire = async (which, armed, disarm) => {
+        if (!armed) return arm(disarm);
+        disarm(false);
+        if (armTimer.current !== null) clearTimeout(armTimer.current);
+        setBusy(true);
+        try {
+          const body = await postOps(`${API}/ops/${which}`);
+          flash(body.message ?? t('ops.restart.done'));
+        } catch (problem) {
+          flash(fill(t('toast.failed'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      return h(
+        'div',
+        { className: 'tgHeadOps' },
+        h('button', {
+          className: 'tgHeadOpsBtn', type: 'button', disabled: busy,
+          title: t('ops.refresh.title'), onClick: () => window.location.reload(),
+        }, t('ops.refresh')),
+        h('button', {
+          className: 'tgHeadOpsBtn', type: 'button', disabled: busy || !ok,
+          'data-armed': restartArmed ? '1' : '0',
+          onClick: () => fire('restart', restartArmed, setRestartArmed),
+        }, restartArmed ? t('ops.restart.armed') : t('ops.restart.short')),
+        h('button', {
+          className: 'tgHeadOpsBtn', type: 'button', disabled: busy || !ok,
+          'data-danger': '1', 'data-armed': shutdownArmed ? '1' : '0',
+          onClick: () => fire('shutdown', shutdownArmed, setShutdownArmed),
+        }, shutdownArmed ? t('ops.shutdown.armed') : t('ops.shutdown.short')),
+        note === '' ? null : h('span', { className: 'tgHeadOpsNote', role: 'status' }, note),
       );
     }
 
@@ -1073,6 +1203,22 @@ window.__ModuleLoader__.load({
         });
       };
 
+      const toggleAllCleanup = (rows) => {
+        const names = rows.filter((row) => row.deletable).map((row) => row.name);
+        setCleanupSel((prev) => {
+          const allOn = names.length > 0 && names.every((name) => prev.has(name));
+          return allOn ? new Set() : new Set(names);
+        });
+      };
+
+      const toggleAllArchive = (rows) => {
+        const ids = rows.map((row) => row.sessionId);
+        setArchiveSel((prev) => {
+          const allOn = ids.length > 0 && ids.every((id) => prev.has(id));
+          return allOn ? new Set() : new Set(ids);
+        });
+      };
+
       const unarchive = async () => {
         const ids = Array.from(archiveSel);
         if (ids.length === 0) return;
@@ -1195,6 +1341,15 @@ window.__ModuleLoader__.load({
               'div',
               null,
               h('div', { className: 'tgOpsHeadRow' },
+                h('label', { className: 'tgOpsAll' },
+                  h('input', {
+                    className: 'tgOpsCheck', type: 'checkbox',
+                    checked: cleanupRows.some((row) => row.deletable) &&
+                      cleanupRows.filter((row) => row.deletable).every((row) => cleanupSel.has(row.name)),
+                    onChange: () => toggleAllCleanup(cleanupRows),
+                  }),
+                  t('ops.selectAll'),
+                ),
                 fill(t('ops.cleanup.total'), {
                   count: cleanup?.totals?.count ?? 0,
                   size: formatBytes(cleanup?.totals?.bytes),
@@ -1251,6 +1406,15 @@ window.__ModuleLoader__.load({
               'div',
               null,
               h('div', { className: 'tgOpsHeadRow' },
+                h('label', { className: 'tgOpsAll' },
+                  h('input', {
+                    className: 'tgOpsCheck', type: 'checkbox',
+                    checked: archiveItems.length > 0 &&
+                      archiveItems.every((row) => archiveSel.has(row.sessionId)),
+                    onChange: () => toggleAllArchive(archiveItems),
+                  }),
+                  t('ops.selectAll'),
+                ),
                 fill(t('ops.archived.total'), {
                   count: archived?.totals?.count ?? 0,
                   size: formatBytes(archived?.totals?.bytes),
@@ -1414,6 +1578,11 @@ window.__ModuleLoader__.load({
       const [firstResponseSec, setFirstResponseSec] = useState('');
       const [consultEnabled, setConsultEnabled] = useState(true);
       const [autonomousTools, setAutonomousTools] = useState('');
+      // Per-preset budget numbers the person can edit in the panel. Kept as strings
+      // so a half-typed number is preserved; the backend ignores non-positive values.
+      const [presetsDraft, setPresetsDraft] = useState({});
+      const presetNames = ['quick', 'standard', 'long'];
+      const presetFields = ['totalSec', 'firstDraftSec', 'steps', 'readonlyCap', 'outputGoal'];
       // Which provider's models are showing. One at a time: the strip answers "which
       // providers exist", and the grid answers "what is in this one". Keeping every
       // provider open is what made the list long in the first place.
@@ -1474,6 +1643,19 @@ window.__ModuleLoader__.load({
           setFirstResponseSec(String(next?.budget?.firstResponseSec ?? ''));
           setConsultEnabled(next?.budget?.consultEnabled !== false);
           setAutonomousTools(Array.isArray(next?.budget?.autonomousTools) ? next.budget.autonomousTools.join('\n') : '');
+          setPresetsDraft(
+            Object.fromEntries(
+              presetNames.map((name) => {
+                const source = next?.budget?.presets?.[name] ?? {};
+                return [
+                  name,
+                  Object.fromEntries(
+                    presetFields.map((field) => [field, String(source[field] ?? '')]),
+                  ),
+                ];
+              }),
+            ),
+          );
           setError('');
         } catch (problem) {
           setError(String(problem?.message ?? problem));
@@ -1762,6 +1944,7 @@ window.__ModuleLoader__.load({
             { className: 'tgHead' },
             h('h2', { className: 'tgTitle' }, t('panel.title')),
             h('span', { className: 'tgSub' }, t('panel.subtitle')),
+            h(HeaderOps, { t }),
           ),
 
           error === ''
@@ -2156,6 +2339,31 @@ window.__ModuleLoader__.load({
               onChange: (event) => setAutonomousTools(event.target.value),
             }),
 
+            h('div', { className: 'tgH', style: { marginTop: '14px' } }, t('limits.budgetHeading')),
+            h('div', { className: 'tgHint' }, t('limits.budgetHint')),
+            ...presetNames.flatMap((name) => [
+              h('div', { className: 'tgH', style: { marginTop: '10px', fontSize: '13px' } }, t(`limits.preset.${name}`)),
+              ...presetFields.map((field) =>
+                h(
+                  'div',
+                  { className: 'tgRow' },
+                  h('div', { className: 'tgLabel' }, t(`limits.field.${field}`)),
+                  h('input', {
+                    className: 'tgInput tgInputNum',
+                    type: 'number',
+                    min: 1,
+                    value: presetsDraft[name]?.[field] ?? '',
+                    disabled: busy,
+                    onChange: (event) =>
+                      setPresetsDraft((prev) => ({
+                        ...prev,
+                        [name]: { ...(prev[name] ?? {}), [field]: event.target.value },
+                      })),
+                  }),
+                ),
+              ),
+            ]),
+
             h(
               'div',
               { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '10px' } },
@@ -2184,6 +2392,17 @@ window.__ModuleLoader__.load({
                           .split('\n')
                           .map((line) => line.trim())
                           .filter((line) => line !== ''),
+                        presets: Object.fromEntries(
+                          presetNames.map((name) => [
+                            name,
+                            Object.fromEntries(
+                              presetFields.map((field) => [
+                                field,
+                                Number(presetsDraft[name]?.[field] ?? 0),
+                              ]),
+                            ),
+                          ]),
+                        ),
                       },
                     }),
                 },
@@ -2528,6 +2747,22 @@ window.__ModuleLoader__.load({
             locale: NS,
           },
           PanelPage,
+        ),
+      );
+
+      // The ops keys belong where the conversation is, not behind a panel tab.
+      // A high order puts them at the right end of the Session utility row, after
+      // the schedule catalog (-5) and the session-panel entry (-10). The slot is
+      // right-aligned and ascending, so this is the top-right of the main view.
+      ctx.slots.inject('conversation.session.header.utilities', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.session.header.utilities',
+            id: 'turnguard/ops',
+            order: 90,
+            locale: NS,
+          },
+          HeaderOps,
         ),
       );
     }

@@ -33,6 +33,7 @@ import {
   pruneBudgetSessions,
   renewBudget,
   remainingOf,
+  reviveStaleBudget,
   withBudgetSession,
 } from '../budget.mjs';
 
@@ -43,9 +44,9 @@ const config = defaultConfig();
 
 test('the three presets carry the documented numbers', () => {
   const b = defaultBudgetConfig();
-  assert.deepEqual(b.presets.quick, { totalSec: 180, firstDraftSec: 60, steps: 12, readonlyCap: 6, outputGoal: 1 });
-  assert.deepEqual(b.presets.standard, { totalSec: 600, firstDraftSec: 180, steps: 30, readonlyCap: 8, outputGoal: 1 });
-  assert.deepEqual(b.presets.long, { totalSec: 2400, firstDraftSec: 480, steps: 80, readonlyCap: 12, outputGoal: 1 });
+  assert.deepEqual(b.presets.quick, { totalSec: 900, firstDraftSec: 180, steps: 40, readonlyCap: 12, outputGoal: 1 });
+  assert.deepEqual(b.presets.standard, { totalSec: 3600, firstDraftSec: 600, steps: 120, readonlyCap: 24, outputGoal: 1 });
+  assert.deepEqual(b.presets.long, { totalSec: 10800, firstDraftSec: 1800, steps: 320, readonlyCap: 48, outputGoal: 1 });
   assert.equal(b.defaultPreset, BUDGET_DEFAULT_PRESET);
   assert.equal(b.firstResponseSec, 120);
   assert.equal(b.consultEnabled, true);
@@ -126,8 +127,8 @@ test('a fresh budget reads limits from the named preset and starts at zero', () 
   const b = freshSessionBudget(config, 'quick', NOW);
   assert.equal(b.preset, 'quick');
   assert.equal(b.auth, AUTH_CONSULT);
-  assert.equal(b.limits.totalSec, 180);
-  assert.equal(b.limits.steps, 12);
+  assert.equal(b.limits.totalSec, 900);
+  assert.equal(b.limits.steps, 40);
   assert.equal(b.limits.firstResponseSec, 120);
   assert.deepEqual(b.used, { steps: 0, readonlySteps: 0, elapsedSec: 0, outputFiles: 0, renewals: 0, violations: 0 });
   assert.equal(b.questionAt, null);
@@ -171,8 +172,8 @@ test('steps count every call, readonlySteps only read-only calls', () => {
 
 test('remaining returns zero, never a negative number', () => {
   let b = freshSessionBudget(config, 'quick', NOW);
-  for (let i = 0; i < 20; i += 1) b = countStep(b, true, NOW + i);
-  const r = remainingOf(b, NOW + 20);
+  for (let i = 0; i < 40; i += 1) b = countStep(b, true, NOW + i);
+  const r = remainingOf(b, NOW + 40);
   assert.equal(r.steps, 0);
   assert.equal(r.readonlySteps, 0);
   assert.equal(r.outputFiles, 1);
@@ -238,4 +239,41 @@ test('pruneBudgetSessions drops stale records and caps count', () => {
   assert.equal(Object.keys(capped.state.sessions).length, 1);
   assert.equal(capped.state.sessions.s2.updatedAt, NOW - 500);
   assert.equal(Object.keys(state.sessions).length, 3); // input untouched
+});
+
+// ------------------------------------------------------------ stale reviving
+
+test('reviveStaleBudget keeps a record whose start is still within the budget span', () => {
+  const b = freshSessionBudget(config, 'standard', NOW);
+  assert.strictEqual(reviveStaleBudget(b, config, NOW + 1000), b, 'a live record is returned untouched');
+  const stillLive = { ...b, startedAt: NOW - 60 * 60 * 1000 }; // 1h < 6h floor
+  assert.strictEqual(reviveStaleBudget(stillLive, config, NOW), stillLive);
+});
+
+test('reviveStaleBudget opens a fresh turn for a days-old restored record', () => {
+  const stale = freshSessionBudget(config, 'quick', NOW - 3 * 24 * 3600 * 1000);
+  stale.auth = AUTH_EXEC;
+  stale.execScope = ['C:\\work'];
+  stale.used = { steps: 30, readonlySteps: 0, elapsedSec: 999999, outputFiles: 1, renewals: 2, violations: 3 };
+  stale.questionAt = NOW - 3 * 24 * 3600 * 1000 + 10;
+
+  const revived = reviveStaleBudget(stale, config, NOW);
+  assert.equal(revived.startedAt, NOW, 'the clock restarts now');
+  assert.equal(revived.preset, 'quick', 'the preset is kept');
+  assert.equal(revived.auth, AUTH_EXEC, 'authorisation is kept');
+  assert.deepEqual(revived.execScope, ['C:\\work'], 'scope is kept');
+  assert.equal(revived.used.steps, 0, 'spend counters reset');
+  assert.equal(revived.used.elapsedSec, 0, 'elapsed resets, so the first call is not denied');
+  assert.equal(revived.questionAt, null, 'old question stamp is cleared');
+});
+
+test('reviveStaleBudget preserves custom limits and resists malformed input', () => {
+  const stale = freshSessionBudget(config, 'standard', NOW - 40 * 3600 * 1000);
+  stale.custom = true;
+  stale.limits = { ...stale.limits, steps: 7 };
+  const revived = reviveStaleBudget(stale, config, NOW);
+  assert.equal(revived.custom, true);
+  assert.equal(revived.limits.steps, 7, 'hand-set limits survive a revive');
+  assert.strictEqual(reviveStaleBudget(null, config, NOW), null);
+  assert.strictEqual(reviveStaleBudget([], config, NOW).length, 0);
 });
