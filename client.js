@@ -144,6 +144,11 @@ window.__ModuleLoader__.load({
       'limits.heading': '限速与扫描',
       'limits.cooldown': '同一地址冷却（秒）',
       'limits.scanlines': '只扫脚本前 N 行',
+      'limits.firstResponse': '咨询态首响线（秒）',
+      'limits.firstResponseHint': '问句进来后这么久还没给第一句结论，就拦下一次调用。要彻底关掉这条线，取消上面的勾选。',
+      'limits.consultToggle': '启用咨询态首响线',
+      'limits.autonomous': '自主运行工具（前缀，每行一个）',
+      'limits.autonomousHint': '这些工具是后台自主任务（如记忆整理），不计入步数/首响线等对话预算；路径与安装闸仍拦。',
       'limits.save': '保存',
 
       'dryrun.title': '观察模式',
@@ -272,6 +277,11 @@ window.__ModuleLoader__.load({
       'limits.heading': 'Rate and scanning',
       'limits.cooldown': 'Per-host cooldown (s)',
       'limits.scanlines': 'Scan first N lines of a script',
+      'limits.firstResponse': 'Consult first-response line (s)',
+      'limits.firstResponseHint': 'Once a question starts the clock, no conclusion by then denies the next call. To turn the line off entirely, uncheck the box above.',
+      'limits.consultToggle': 'Enable consult first-response line',
+      'limits.autonomous': 'Autonomous tools (prefix, one per line)',
+      'limits.autonomousHint': 'These are background chores (e.g. memory upkeep): they skip step/first-response budgets. Path and install gates still apply.',
       'limits.save': 'Save',
 
       'dryrun.title': 'Observation mode',
@@ -810,6 +820,9 @@ window.__ModuleLoader__.load({
       const [hostsText, setHostsText] = useState('');
       const [cooldown, setCooldown] = useState('');
       const [scanLines, setScanLines] = useState('');
+      const [firstResponseSec, setFirstResponseSec] = useState('');
+      const [consultEnabled, setConsultEnabled] = useState(true);
+      const [autonomousTools, setAutonomousTools] = useState('');
       // Which provider's models are showing. One at a time: the strip answers "which
       // providers exist", and the grid answers "what is in this one". Keeping every
       // provider open is what made the list long in the first place.
@@ -867,6 +880,9 @@ window.__ModuleLoader__.load({
           setHostsText(Array.isArray(next?.hosts?.blocked) ? next.hosts.blocked.join('\n') : '');
           setCooldown(String(next?.limits?.sameHostCooldownSec ?? ''));
           setScanLines(String(next?.limits?.scriptScanLines ?? ''));
+          setFirstResponseSec(String(next?.budget?.firstResponseSec ?? ''));
+          setConsultEnabled(next?.budget?.consultEnabled !== false);
+          setAutonomousTools(Array.isArray(next?.budget?.autonomousTools) ? next.budget.autonomousTools.join('\n') : '');
           setError('');
         } catch (problem) {
           setError(String(problem?.message ?? problem));
@@ -1512,6 +1528,42 @@ window.__ModuleLoader__.load({
               }),
             ),
 
+            h('div', { className: 'tgH', style: { marginTop: '14px' } }, t('limits.consultToggle')),
+            h('div', { className: 'tgHint' }, t('limits.firstResponseHint')),
+            h(
+              'label',
+              { className: 'tgCheck', style: { marginTop: '6px' } },
+              h('input', {
+                type: 'checkbox',
+                checked: consultEnabled,
+                disabled: busy,
+                onChange: (event) => setConsultEnabled(event.target.checked),
+              }),
+              h('span', { className: 'tgCheckName' }, t('limits.consultToggle')),
+            ),
+            h(
+              'div',
+              { className: 'tgRow' },
+              h('div', { className: 'tgLabel' }, t('limits.firstResponse')),
+              h('input', {
+                className: 'tgInput tgInputNum',
+                type: 'number',
+                min: 1,
+                value: firstResponseSec,
+                disabled: !consultEnabled || busy,
+                onChange: (event) => setFirstResponseSec(event.target.value),
+              }),
+            ),
+
+            h('div', { className: 'tgHint', style: { marginTop: '12px' } }, t('limits.autonomousHint')),
+            h('textarea', {
+              className: 'tgTextarea tgMono',
+              value: autonomousTools,
+              spellCheck: false,
+              placeholder: 'memory_',
+              onChange: (event) => setAutonomousTools(event.target.value),
+            }),
+
             h(
               'div',
               { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '10px' } },
@@ -1532,6 +1584,14 @@ window.__ModuleLoader__.load({
                       limits: {
                         sameHostCooldownSec: Number(cooldown === '' ? 0 : cooldown),
                         scriptScanLines: Number(scanLines === '' ? 0 : scanLines),
+                      },
+                      budget: {
+                        consultEnabled,
+                        firstResponseSec: Number(firstResponseSec === '' ? 120 : firstResponseSec),
+                        autonomousTools: autonomousTools
+                          .split('\n')
+                          .map((line) => line.trim())
+                          .filter((line) => line !== ''),
                       },
                     }),
                 },

@@ -1,8 +1,8 @@
 {
   "name": "dsh-turnguard",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
-  "description": "A three-position execution gate for DeepSeek Harness 鈥?read-only / execute / full, moved only by a person. Read-only refuses anything that writes to disk or spends money; full behaves as if the plugin were absent, except the switch and the paid providers stay locked.",
+  "description": "A three-position execution gate for DeepSeek Harness — read-only / execute / full, moved only by a person. Read-only refuses anything that writes to disk or spends money; full behaves as if the plugin were absent, except the switch and the paid providers stay locked.",
   "author": "doctor9271",
   "license": "MIT",
   "repository": {

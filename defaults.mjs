@@ -96,6 +96,13 @@ export function defaultBudgetConfig() {
     // 8.4.1: a consult/read-only question with no first conclusion by this line
     // denies the next tool call; in dryRun the denial is only recorded.
     firstResponseSec: 120,
+    // 咨询态（首响线）总开关。关掉后 gate 6 完全不启用，问句也不再打首响戳；
+    // 首版线/只读上限/步数硬顶照常，因为那些不是"咨询态"专属。
+    consultEnabled: true,
+    // 自主运行工具前缀：后台自主任务（如记忆整理 dream）用的工具不属于
+    // "一轮人问人答"的预算框架。命中的调用跳过 gate 3-6，path/install 闸仍生效。
+    // 前缀匹配，所以 'memory_' 盖住 memory_dream/memory_read/... 整套工具。
+    autonomousTools: ['memory_'],
   };
 }
 
@@ -221,6 +228,8 @@ function mergeBudget(raw) {
     presets,
     defaultPreset: BUDGET_PRESETS.includes(raw.defaultPreset) ? raw.defaultPreset : base.defaultPreset,
     firstResponseSec: positiveInt(raw.firstResponseSec, base.firstResponseSec),
+    consultEnabled: raw.consultEnabled !== false,
+    autonomousTools: arrayOf(raw.autonomousTools, base.autonomousTools),
   };
 }
 

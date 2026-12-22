@@ -26,6 +26,8 @@ const {
   applyViolation,
   decideHardGate,
   isInstallCall,
+  isAutonomousTool,
+  isAutonomousMessage,
   markOutput,
   spendStep,
 } = await import('../hardgate.mjs');
@@ -333,14 +335,71 @@ test('gate 6: a consult question inside the line is allowed to read', () => {
   assert.equal(result.allow, true);
 });
 
-test('gate 6: a missing question stamp fails closed', () => {
+test('consultEnabled=false leaves gate 6 dormant even for a late question', () => {
+  const config = { ...CONFIG, budget: { ...CONFIG.budget, consultEnabled: false } };
+  // With the feature off, applyUserMessage must not even stamp the question.
+  const consult = applyUserMessage(undefined, '这个怎么弄？', config, NOW - 500_000);
+  assert.equal(consult.questionAt, null);
+  const result = decideHardGate({
+    tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
+    mode: 'read', config, budget: consult, cwd: 'C:\\work', now: NOW,
+  });
+  assert.equal(result.allow, true);
+});
+
+test('an autonomous tool skips the budget gates but not the path gate', () => {
+  const config = {
+    ...CONFIG,
+    budget: { ...CONFIG.budget, autonomousTools: ['memory_', 'write'] },
+    // An explicit guarded file so gate 1 has a real target to hit. The default
+    // protected root points at ~/.dsh for *this* account, which is not a stable
+    // path to assert from a test.
+    paths: {
+      ...CONFIG.paths,
+      switchGuard: ['C:\\guard\\secret.json'],
+      guardTrees: [], vault: [], protectedRoots: [], guardNames: [], secrets: [],
+    },
+  };
+  assert.equal(isAutonomousTool('memory_project', config), true);
+  assert.equal(isAutonomousTool('memory_dream', config), true);
+  assert.equal(isAutonomousTool('write', config), true);
+  assert.equal(isAutonomousTool('read', config), false);
+  // A long, over-budget consult record: every budget gate would fire on 'read'.
+  const spent = {
+    ...execBudget({ auth: AUTH_CONSULT, questionAt: NOW - 900_000 }),
+    used: { steps: 999, readonlySteps: 999, elapsedSec: 9999, outputFiles: 0, renewals: 0, violations: 0 },
+  };
+  const allowed = decideHardGate({
+    tool: 'memory_project', args: {}, mode: 'read', config, budget: spent, cwd: 'C:\\work', now: NOW,
+  });
+  assert.equal(allowed.allow, true);
+  assert.equal(allowed.rule, 'gate:autonomous');
+  // Autonomy is not a safety bypass: gate 1 runs before the autonomous
+  // exemption and still refuses a write into a guarded file.
+  const denied = decideHardGate({
+    tool: 'write', args: { file_path: 'C:\\guard\\secret.json' },
+    mode: 'read', config, budget: spent, cwd: 'C:\\work', now: NOW,
+  });
+  assert.equal(denied.allow, false);
+  assert.equal(denied.gate, 'path');
+});
+
+test('an autonomous message is recognised and leaves the budget record untouched', () => {
+  assert.equal(isAutonomousMessage('[meow-memory-dream] 记忆整理任务', CONFIG), true);
+  assert.equal(isAutonomousMessage('这个怎么弄？', CONFIG), false);
+  const record = execBudget({ auth: AUTH_EXEC, questionAt: NOW });
+  const next = applyAutoMessage(record);
+  assert.equal(next.auth, AUTH_EXEC);
+  assert.equal(next.questionAt, NOW);
+});
+
+test('gate 6: a message that never started a question clock is not late', () => {
   const consult = { ...execBudget(), auth: AUTH_CONSULT, questionAt: null };
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
     mode: 'read', config: CONFIG, budget: consult, cwd: 'C:\\work', now: NOW,
   });
-  assert.equal(result.allow, false);
-  assert.equal(result.gate, 'firstResponse');
+  assert.equal(result.allow, true);
 });
 
 test('an allowed call passes every gate', () => {
@@ -353,13 +412,12 @@ test('an allowed call passes every gate', () => {
   assert.equal(result.rule, 'gate:allow');
 });
 
-test('an absent budget fails closed to a consult record', () => {
+test('an absent budget is not denied by the first-response line', () => {
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read',
     config: CONFIG, cwd: 'C:\\work', now: NOW,
   });
-  assert.equal(result.allow, false, 'no budget => missing questionAt => first-response fail-closed');
-  assert.equal(result.gate, 'firstResponse');
+  assert.equal(result.allow, true, 'no question was ever asked, so the line never started');
 });
 
 test('markOutput sets the first-response stamp and bumps the output count', () => {

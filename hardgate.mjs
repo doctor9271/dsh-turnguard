@@ -114,7 +114,11 @@ export function applyUserMessage(record, text, config, now = Date.now()) {
   // message that carried it; a message without one falls back to consult. A consult
   // question starts the first-response clock (§8.4.1); an exec grant does not.
   const next = { ...base, auth, execScope: scope, updatedAt: now };
-  return auth === AUTH_CONSULT && question ? markQuestion(next, now) : next;
+  // The first-response line is an optional consult feature. When the owner turns
+  // it off, no question starts the clock and gate 6 stays dormant.
+  return auth === AUTH_CONSULT && question && config?.budget?.consultEnabled !== false
+    ? markQuestion(next, now)
+    : next;
 }
 
 /**
@@ -126,6 +130,38 @@ export function applyUserMessage(record, text, config, now = Date.now()) {
  */
 export function applyAutoMessage(record) {
   return record === undefined ? undefined : { ...record };
+}
+
+/**
+ * Autonomous-run tools (memory upkeep and friends) are background chores, not a
+ * human question/answer turn. They can legitimately do 20+ reads and writes in
+ * one go, so the per-turn budget gates must not cut them off. Prefix matching
+ * means another `memory_*` tool needs no code change. Path protection and the
+ * install gate still apply — those are safety, not budget.
+ *
+ * @param tool - tool name from the call.
+ * @param config - the config carrying `budget.autonomousTools`.
+ */
+export function isAutonomousTool(tool, config) {
+  if (typeof tool !== 'string') return false;
+  const list = Array.isArray(config?.budget?.autonomousTools) ? config.budget.autonomousTools : [];
+  return list.some((prefix) => typeof prefix === 'string' && prefix !== '' && tool.startsWith(prefix));
+}
+
+/**
+ * A message injected by a background job (dream upkeep, schedule tick) rather
+ * than typed by a person. It must not rewrite this turn's authorisation or start
+ * a first-response clock — only a person's own words may do that.
+ *
+ * @param text - the incoming message text.
+ * @param config - the config carrying `budget.autonomousMessageMarkers`.
+ */
+export function isAutonomousMessage(text, config) {
+  if (typeof text !== 'string') return false;
+  const list = Array.isArray(config?.budget?.autonomousMessageMarkers)
+    ? config.budget.autonomousMessageMarkers
+    : ['[meow-memory-dream]'];
+  return list.some((marker) => typeof marker === 'string' && marker !== '' && text.includes(marker));
 }
 
 /**
@@ -232,6 +268,14 @@ export function decideHardGate(input) {
     }
   }
 
+  // ---- Budget gates (3-6) do not apply to autonomous background chores.
+  // Gate 1 (path protection) and gate 2 (install) already ran above and still
+  // hold: autonomy is not a safety bypass. A dream that reads fifteen projects
+  // and writes nine memories would otherwise hit the step cap mid-cleanup.
+  if (isAutonomousTool(tool, settings)) {
+    return { allow: true, rule: 'gate:autonomous', detail: null, level: null, gate: null, reason: 'gate:autonomous' };
+  }
+
   // ---- Gates 3-5 need the remaining headroom. `remainingOf` is fail-closed.
   const remaining = remainingOf(record, now);
   const elapsedSec = Math.max(
@@ -280,11 +324,14 @@ export function decideHardGate(input) {
 
   // ---- Gate 6: first-response line (§8.4.1), consult only. From the moment a
   // question entered, no first conclusion by the threshold denies the next
-  // call. fail-closed: a missing question stamp is treated as already late.
-  if (record?.auth === AUTH_CONSULT && !hasOutput) {
+  // call. Owned by `budget.consultEnabled`: turning the consult feature off in
+  // the panel leaves this gate dormant. A message that never started a question
+  // clock (no question mark, or a resumed turn) is NOT late — fail-closed here
+  // denied ordinary non-question work at second zero and broke memory upkeep.
+  if (settings?.budget?.consultEnabled !== false && record?.auth === AUTH_CONSULT && !hasOutput) {
     const thresholdSec = positiveInt(lim.firstResponseSec, defaultBudgetConfig().firstResponseSec);
     const questionAt = positiveInt(record?.questionAt, null);
-    if (questionAt === null || now - questionAt >= thresholdSec * 1000) {
+    if (questionAt !== null && now - questionAt >= thresholdSec * 1000) {
       return deny(
         'gate:first-response',
         `咨询态到首响线（${String(thresholdSec)} 秒）还没给第一句结论，先收口再查`,

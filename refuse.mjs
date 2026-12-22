@@ -55,6 +55,7 @@ const RULE_REASON = {
   'gate:readonly-cap': '只读勘察次数已到上限仍没有产出，先给结论或先交首版',
   'gate:hard-cap': '本轮预算到顶，停手汇报，让人发「继续」开新预算',
   'gate:first-response': '咨询态到首响线还没有第一句结论，先收口再查',
+  'gate:autonomous': '自主运行工具，跳过对话预算闸',
   'gate:allow': '硬闸放行',
 };
 

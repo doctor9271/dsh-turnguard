@@ -48,6 +48,8 @@ test('the three presets carry the documented numbers', () => {
   assert.deepEqual(b.presets.long, { totalSec: 2400, firstDraftSec: 480, steps: 80, readonlyCap: 12, outputGoal: 1 });
   assert.equal(b.defaultPreset, BUDGET_DEFAULT_PRESET);
   assert.equal(b.firstResponseSec, 120);
+  assert.equal(b.consultEnabled, true);
+  assert.deepEqual(b.autonomousTools, ['memory_']);
 });
 
 test('defaultConfig exposes the budget block and BUDGET_PATH sits beside state', () => {

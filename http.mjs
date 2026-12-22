@@ -414,6 +414,23 @@ export function patchConfig(api, patch) {
         changed.push('budget.firstResponseSec');
       } else ignored.push('budget.firstResponseSec');
     }
+    // The consult gate is an on/off switch, so a boolean is the only accepted
+    // shape. A string "false" would be truthy in JS and silently leave the
+    // gate on while the panel showed it off — report it, never store it.
+    if (patch.budget.consultEnabled !== undefined) {
+      if (typeof patch.budget.consultEnabled === 'boolean') {
+        budget.consultEnabled = patch.budget.consultEnabled;
+        changed.push('budget.consultEnabled');
+      } else ignored.push('budget.consultEnabled');
+    }
+    // Autonomous tool prefixes: accepts an array of non-empty strings. An empty
+    // array is a real instruction ("exclude nothing"), so it is stored.
+    if (patch.budget.autonomousTools !== undefined) {
+      if (Array.isArray(patch.budget.autonomousTools) && patch.budget.autonomousTools.every((v) => typeof v === 'string')) {
+        budget.autonomousTools = patch.budget.autonomousTools.filter((v) => v.trim() !== '');
+        changed.push('budget.autonomousTools');
+      } else ignored.push('budget.autonomousTools');
+    }
     const BUDGET_FIELDS = ['totalSec', 'firstDraftSec', 'steps', 'readonlyCap', 'outputGoal'];
     // A preset name that is not one of the three is reported, never stored: a typo
     // like `budget.presets.forever` must not look like a setting that took effect.

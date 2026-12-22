@@ -238,6 +238,8 @@ test('a budget patch stores valid numbers and reports bad ones without writing t
     budget: {
       defaultPreset: 'long',
       firstResponseSec: 90,
+      consultEnabled: false,
+      autonomousTools: ['memory_', 'my bot_'],
       presets: {
         quick: { totalSec: 240, steps: 20, readonlyCap: -1 },
         bogus: { steps: 10 },
@@ -247,12 +249,16 @@ test('a budget patch stores valid numbers and reports bad ones without writing t
   assert.equal(result.status, 200);
   assert.ok(result.body.changed.includes('budget.defaultPreset'));
   assert.ok(result.body.changed.includes('budget.firstResponseSec'));
+  assert.ok(result.body.changed.includes('budget.consultEnabled'));
+  assert.ok(result.body.changed.includes('budget.autonomousTools'));
   assert.ok(result.body.changed.includes('budget.presets.quick.totalSec'));
   assert.ok(result.body.ignored.includes('budget.presets.quick.readonlyCap'), 'a negative cap must be ignored');
   assert.ok(result.body.ignored.includes('budget.presets.bogus'), 'an unknown preset must be ignored');
   const budget = writes.at(-1).next.budget;
   assert.equal(budget.defaultPreset, 'long');
   assert.equal(budget.firstResponseSec, 90);
+  assert.equal(budget.consultEnabled, false);
+  assert.deepEqual(budget.autonomousTools, ['memory_', 'my bot_']);
   assert.equal(budget.presets.quick.totalSec, 240);
   assert.equal(budget.presets.quick.steps, 20);
   assert.equal(budget.presets.quick.readonlyCap, 6, 'the ignored field keeps its old value');

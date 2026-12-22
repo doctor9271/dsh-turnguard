@@ -258,15 +258,18 @@ test('a first answer disarms the first-response line', async () => {
   assert.equal(result.nextCalled, true);
 });
 
-test('a missing question stamp on a consult record fails closed', async () => {
+test('a consult record with no question stamp is not late', async () => {
   const ctx = mounted();
   beginTurn(ctx);
   const rec = { ...freshSessionBudget(execConfig(), 'standard', Date.now()), auth: 'consult', questionAt: null };
   applyBudgetState({ version: 1, sessions: { [SESSION]: rec } });
 
   const result = await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
-  assert.equal(result.decision.kind, 'deny');
-  assert.equal(result.decision.info.code, 'gate:first-response');
+  // No question mark means no first-response clock was ever started. The gate
+  // must not deny at second zero — that broke ordinary non-question work and
+  // the memory upkeep that runs without a user question.
+  assert.equal(result.nextCalled, true);
+  assert.equal(result.decision, undefined);
 });
 
 // ---------------------------------------------------------------------------

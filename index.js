@@ -55,9 +55,11 @@ import { COMMAND_TOOLS, decide } from './gate.mjs';
 import {
   applyUserMessage,
   applyViolation,
+  applyAutoMessage,
   AUTH_CONSULT,
   AUTH_EXEC,
   decideHardGate,
+  isAutonomousMessage,
   markOutput,
   spendStep,
 } from './hardgate.mjs';
@@ -664,7 +666,13 @@ export function apply(ctx) {
         const now = Date.now();
         const text = textOf(event.data);
         const record = budgetRecord(sessionId, now);
-        const next = applyUserMessage(record, text, config, now);
+        // An injected background message (dream upkeep, schedule tick) is not a
+        // person speaking. It must not flip auth to consult, start a first-response
+        // clock, or consume a renewal — otherwise a nightly memory tidy silently
+        // cancels the owner's exec grant and gets stopped by the step cap.
+        const next = isAutonomousMessage(text, config)
+          ? applyAutoMessage(record)
+          : applyUserMessage(record, text, config, now);
         saveBudgetRecord(sessionId, next, now);
         note(`auth=${next.auth} scope=${String(next.execScope?.length ?? 0)} session=${sessionId}`);
         return;
