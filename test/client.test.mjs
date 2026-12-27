@@ -233,6 +233,14 @@ test('the tool page grows from the host list, so it cannot miss a plugin', () =>
   assert.equal(/useEffect\([^)]*tools\.readonly/.test(SOURCE), false, 'classifying must never happen on open');
 });
 
+test('changing a tool classification refreshes the list in place without unmounting it', () => {
+  // Regression: `setTools(null)` used to run right after saving a row's dropdown.
+  // That unmounted the whole list, so the browser scroll position jumped back to the
+  // top. The row change must refresh the data in place instead.
+  assert.equal(SOURCE.includes('setTools(null)'), false, 'the tool list must never be cleared to reload it');
+  assert.ok(SOURCE.includes('await readTools();'), 'the row change must refresh the list in place');
+});
+
 test('the panel builds no absolute api urls', () => {
   // The panel is served from the same origin as the api; an absolute url would break
   // behind a reverse proxy and would also be the one place a wrong host could leak in.

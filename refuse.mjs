@@ -45,17 +45,13 @@ const RULE_REASON = {
   'model:housekeeping': '后台调用（标题、压缩、自动复核）不占白名单',
   'tool:read-safe': '只读工具',
   'tool:read-family': '只读工具族（按后缀放行）',
-  // Hard-gate slice (§8.4 / §8.4.1). Unlike the rules above these are budget /
-  // authorisation decisions, not permission-level decisions, so their sentence
-  // says which grant or which line was hit — never "切档位" when a budget is the
-  // thing that ran out.
+  // Hard-gate slice. Unlike the rules above these are time-limit / authorisation
+  // decisions, not permission-level decisions, so their sentence says which grant
+  // or which time limit was hit — never "切档位" when the clock is what ran out.
   'gate:install': '安装类动作需要本轮明确授权点名，或面板允许',
   'gate:mode-read': '当前是只读档，安装需要人把档位切到执行或全权',
-  'gate:first-draft': '已到首版线，先汇报或先交一个可看版本',
-  'gate:readonly-cap': '只读勘察次数已到上限仍没有产出，先给结论或先交首版',
-  'gate:hard-cap': '本轮预算到顶，停手汇报，让人发「继续」开新预算',
-  'gate:first-response': '咨询态到首响线还没有第一句结论，先收口再查',
-  'gate:autonomous': '自主运行工具，跳过对话预算闸',
+  'gate:time-limit': '本轮该档位的时长已到上限，停手汇报，让人发「继续」重新计时',
+  'gate:autonomous': '自主运行工具，跳过硬闸计时',
   'gate:allow': '硬闸放行',
 };
 

@@ -1,5 +1,5 @@
 /**
- * The hard gates: authorisation state machine + five ordered gates.
+ * The hard gates: authorisation state machine + per-mode time limit.
  *
  * This is the "hard gate slice" of 再开发文档 §8.2 / §8.4 / §8.4.1. It is PURE:
  * no disk, no Host, no events. The caller freezes a budget record for the turn
@@ -12,45 +12,39 @@
  *               set by a person in the panel. It is a ceiling, never widened here.
  *   - `auth`  = whether THIS turn's user message authorised work (consult / exec),
  *               derived only from a user's own words, never from a model claim.
- * A budget can only spend what `mode` permits; an exec authorisation in read
- * mode still cannot write. That is why gate 1 (path protection) still runs on
- * `mode`, while gates 2-5 run on the budget record.
+ *
+ * The only per-turn limit is wall-clock time, keyed by the frozen mode:
+ *   read  -> timeLimit.readSec  (default 300s / 5 minutes)
+ *   exec  -> timeLimit.execSec  (default 900s / 15 minutes)
+ *   full  -> unlimited
+ * The numbers are editable in the panel; "继续" starts a fresh window.
  *
  * The gate order is fixed and asserted in tests. A new gate goes at a named
  * position, never "somewhere before the end" — an unlisted gate is a gate a
  * reader cannot reason about.
  */
 import { segments } from './command.mjs';
-import { defaultBudgetConfig, defaultConfig } from './defaults.mjs';
+import { defaultConfig } from './defaults.mjs';
 import { firstPathHit } from './gate.mjs';
 import {
   AUTH_CONSULT,
   AUTH_EXEC,
   authorizationOf,
-  countStep,
   countViolation,
   execScopeOf,
   freshSessionBudget,
-  markFirstDraft,
-  markQuestion,
-  remainingOf,
   renewBudget,
+  timeLimitOf,
 } from './budget.mjs';
 import { denyForLevel, globEscape, readDenial } from './rules.mjs';
-import { classifyTool } from './classify.mjs';
 
 /**
  * The fixed order. Names are stable rule-suffixes, also used in the ledger.
- * `firstResponse` is the extra consult-only gate from §8.4.1; it runs after the
- * five numbered gates so a hard cap always wins over a slow-answer nudge.
  */
 export const GATE_ORDER = Object.freeze([
   'path',
   'install',
-  'firstDraft',
-  'readonlyCap',
-  'hardCap',
-  'firstResponse',
+  'timeLimit',
 ]);
 
 /** Words that mean "continue" — a user renewing a budget, not a new authorisation. */
@@ -77,31 +71,27 @@ const INSTALL_TOOLS = new Set(['install_bundle', 'plugin_manager', 'craft_instal
  * agreed" function. A model reply passed here is just text with no exec word,
  * so it resolves to consult; that is the whole protection against self-report.
  *
- * "继续" renews a whole fresh budget (not the remainder) and restores exec,
- * but only when it is not a question and carries no explicit read-only word.
- * A plain message resets authorisation to what THIS message says (§8.2: a
- * grant is bound to one message and is reclaimed by the next one without it)
- * while leaving the budget's used counters alone — only "继续" or a new turn
- * starts a new budget.
+ * "继续" starts a fresh time window and restores exec, but only when it is not a
+ * question and carries no explicit read-only word. A plain message resets
+ * authorisation to what THIS message says while leaving the timer alone — only
+ * "继续" or a new turn restarts the window.
  *
  * @param record - the session budget record, or undefined for a fresh one.
  * @param text - the user's own message.
- * @param config - carries `budget.presets` for renewals.
  * @param now - timestamp.
  * @returns the next record (copy-on-write).
  */
-export function applyUserMessage(record, text, config, now = Date.now()) {
+export function applyUserMessage(record, text, _config, now = Date.now()) {
   const body = typeof text === 'string' ? text.trim() : '';
   const question = QUESTION_PATTERN.test(body);
   const auth = authorizationOf(text);
   const scope = execScopeOf(text);
 
-  // "继续" renews a whole fresh budget. It restores the previous exec grant when
-  // there was one, and invents none when there was not. A renewing message is not
-  // itself a question, so it must not start the first-response clock.
+  // "继续" starts a fresh time window. It restores the previous exec grant when
+  // there was one, and invents none when there was not.
   const isContinue = !question && CONTINUE_WORDS.some((word) => body.includes(word)) && auth !== AUTH_EXEC;
   if (isContinue) {
-    const renewed = renewBudget(record, config, now);
+    const renewed = renewBudget(record ?? freshSessionBudget(now), now);
     return {
       ...renewed,
       auth: record?.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
@@ -109,16 +99,11 @@ export function applyUserMessage(record, text, config, now = Date.now()) {
     };
   }
 
-  const base = record ?? freshSessionBudget(config, config?.budget?.defaultPreset, now);
+  const base = record ?? freshSessionBudget(now);
   // Every message re-declares what this turn is. An exec grant is bound to the one
   // message that carried it; a message without one falls back to consult. A consult
-  // question starts the first-response clock (§8.4.1); an exec grant does not.
-  const next = { ...base, auth, execScope: scope, updatedAt: now };
-  // The first-response line is an optional consult feature. When the owner turns
-  // it off, no question starts the clock and gate 6 stays dormant.
-  return auth === AUTH_CONSULT && question && config?.budget?.consultEnabled !== false
-    ? markQuestion(next, now)
-    : next;
+  // question does not touch the timer.
+  return { ...base, auth, execScope: scope, updatedAt: now };
 }
 
 /**
@@ -134,32 +119,31 @@ export function applyAutoMessage(record) {
 
 /**
  * Autonomous-run tools (memory upkeep and friends) are background chores, not a
- * human question/answer turn. They can legitimately do 20+ reads and writes in
- * one go, so the per-turn budget gates must not cut them off. Prefix matching
- * means another `memory_*` tool needs no code change. Path protection and the
- * install gate still apply — those are safety, not budget.
+ * human question/answer turn, so the per-turn time limit must not cut them off.
+ * Prefix matching means another `memory_*` tool needs no code change. Path
+ * protection and the install gate still apply — those are safety, not timing.
  *
  * @param tool - tool name from the call.
- * @param config - the config carrying `budget.autonomousTools`.
+ * @param config - the config carrying `timeLimit.autonomousTools`.
  */
 export function isAutonomousTool(tool, config) {
   if (typeof tool !== 'string') return false;
-  const list = Array.isArray(config?.budget?.autonomousTools) ? config.budget.autonomousTools : [];
+  const list = Array.isArray(config?.timeLimit?.autonomousTools) ? config.timeLimit.autonomousTools : [];
   return list.some((prefix) => typeof prefix === 'string' && prefix !== '' && tool.startsWith(prefix));
 }
 
 /**
  * A message injected by a background job (dream upkeep, schedule tick) rather
- * than typed by a person. It must not rewrite this turn's authorisation or start
- * a first-response clock — only a person's own words may do that.
+ * than typed by a person. It must not rewrite this turn's authorisation or
+ * renew the timer — only a person's own words may do that.
  *
  * @param text - the incoming message text.
- * @param config - the config carrying `budget.autonomousMessageMarkers`.
+ * @param config - the config carrying `timeLimit.autonomousMessageMarkers`.
  */
 export function isAutonomousMessage(text, config) {
   if (typeof text !== 'string') return false;
-  const list = Array.isArray(config?.budget?.autonomousMessageMarkers)
-    ? config.budget.autonomousMessageMarkers
+  const list = Array.isArray(config?.timeLimit?.autonomousMessageMarkers)
+    ? config.timeLimit.autonomousMessageMarkers
     : ['[meow-memory-dream]'];
   return list.some((marker) => typeof marker === 'string' && marker !== '' && text.includes(marker));
 }
@@ -176,14 +160,6 @@ export function applyViolation(record, now = Date.now()) {
   const next = countViolation(record, now);
   const revoked = next.used.violations >= 2 && next.auth === AUTH_EXEC;
   return { record: revoked ? { ...next, auth: AUTH_CONSULT } : next, revoked };
-}
-
-/** Record the first deliverable: sets the first-response stamp and bumps output. */
-export function markOutput(record, now = Date.now()) {
-  const drafted = markFirstDraft(record, now);
-  const used = { ...(drafted.used ?? {}) };
-  used.outputFiles = nonNegativeInt(used.outputFiles) + 1;
-  return { ...drafted, used, updatedAt: now };
 }
 
 /**
@@ -211,11 +187,12 @@ export function isInstallCall(tool, args) {
 }
 
 /**
- * Decide one call against the authorisation state and the five gates.
+ * Decide one call against the authorisation state, the mode ceiling and the
+ * per-mode wall-clock limit.
  *
  * @param input - `{ tool, args, mode, config, cwd, budget, now, scriptScans, pulse }`.
- *                `budget` is a session budget record; when absent a fresh
- *                consult record is assumed (fail-closed).
+ *                `budget` is a session turn record; when absent a fresh record is
+ *                assumed (fail-closed).
  * @returns `{ allow, rule, detail, level, gate, reason }`. `reason` is the code
  *          the refusal text maps to a sentence; `gate` is which gate fired.
  */
@@ -223,8 +200,7 @@ export function decideHardGate(input) {
   const { tool, args, mode = 'read', config, cwd, now = Date.now() } = input ?? {};
   const settings = config ?? defaultConfig();
   const safeArgs = args !== null && typeof args === 'object' ? args : {};
-  const record = input?.budget ?? freshSessionBudget(settings, settings?.budget?.defaultPreset, now);
-  const lim = record?.limits ?? {};
+  const record = input?.budget ?? freshSessionBudget(now);
 
   // ---- Gate 1: path protection. Reuse the existing permission rules verbatim,
   // judged on `mode` (the ceiling), so a budget can never widen what a person
@@ -246,7 +222,11 @@ export function decideHardGate(input) {
   if (isInstallCall(tool, safeArgs)) {
     const target = installTarget(tool, safeArgs);
     const named = Array.isArray(record?.execScope) ? record.execScope : [];
-    const allowed = Array.isArray(settings?.budget?.installAllow) ? settings.budget.installAllow : [];
+    const allowed = Array.isArray(settings?.timeLimit?.installAllow)
+      ? settings.timeLimit.installAllow
+      : Array.isArray(settings?.budget?.installAllow)
+        ? settings.budget.installAllow
+        : [];
     // The panel's mode is the ceiling. An exec authorisation in read mode still
     // cannot install: the budget never widens what a person forbade.
     if (mode === 'read') {
@@ -268,94 +248,29 @@ export function decideHardGate(input) {
     }
   }
 
-  // ---- Budget gates (3-6) do not apply to autonomous background chores.
+  // ---- The time limit does not apply to autonomous background chores.
   // Gate 1 (path protection) and gate 2 (install) already ran above and still
-  // hold: autonomy is not a safety bypass. A dream that reads fifteen projects
-  // and writes nine memories would otherwise hit the step cap mid-cleanup.
+  // hold: autonomy is not a safety bypass.
   if (isAutonomousTool(tool, settings)) {
     return { allow: true, rule: 'gate:autonomous', detail: null, level: null, gate: null, reason: 'gate:autonomous' };
   }
 
-  // ---- Gates 3-5 need the remaining headroom. `remainingOf` is fail-closed.
-  const remaining = remainingOf(record, now);
-  const elapsedSec = Math.max(
-    0,
-    Math.floor((now - (record?.startedAt ?? now)) / 1000),
-    nonNegativeInt(record?.used?.elapsedSec),
-  );
-  const hasOutput = record?.firstResponseAt !== null && record?.firstResponseAt !== undefined;
-
-  // ---- Gate 3: first-draft line. Only exec turns have a first-draft line;
-  // consult turns use the first-response line (gate 6) instead.
-  if (record?.auth === AUTH_EXEC && !hasOutput && elapsedSec >= nonNegativeInt(lim.firstDraftSec)) {
+  // ---- Gate 3: wall-clock time limit for the frozen mode. `full` is unlimited;
+  // read/exec deny once elapsed reaches the configured seconds. The limit is read
+  // from config on every call so editing the number takes effect immediately.
+  const timer = timeLimitOf(record, mode, settings, now);
+  if (timer.exceeded) {
+    const label = mode === 'exec' ? '执行' : '只读';
     return deny(
-      'gate:first-draft',
-      `已到首版线（${String(lim.firstDraftSec)} 秒）还没有交付首版，先汇报或先交一个可看版本`,
+      'gate:time-limit',
+      `本轮${label}时长已到上限（${String(timer.limitSec)} 秒），停手汇报；发「继续」重新计时`,
       null,
-      'firstDraft',
-      'gate:first-draft',
+      'timeLimit',
+      'gate:time-limit',
     );
-  }
-
-  // ---- Gate 4: readonly cap. A consult turn that keeps reading without a
-  // conclusion is the "查到停不下来" case; the cap stops the next read call.
-  const readonly = classifyTool(tool, settings?.tools?.readonly ?? null) === 'read';
-  if (readonly && !hasOutput && remaining.readonlySteps <= 0) {
-    return deny(
-      'gate:readonly-cap',
-      '只读勘察次数已到上限仍没有产出，先给结论或先交首版',
-      null,
-      'readonlyCap',
-      'gate:readonly-cap',
-    );
-  }
-
-  // ---- Gate 5: hard cap. Time, steps, or the output goal hit its line.
-  // "继续" opens a whole new budget — handled by applyUserMessage, not here.
-  if (remaining.timeSec <= 0) {
-    return deny('gate:hard-cap', '本轮总时长已到顶，停手汇报；让人发「继续」开新预算', null, 'hardCap', 'gate:hard-cap');
-  }
-  if (remaining.steps <= 0) {
-    return deny('gate:hard-cap', '本轮步数已到顶，停手汇报；让人发「继续」开新预算', null, 'hardCap', 'gate:hard-cap');
-  }
-  if (remaining.outputFiles <= 0 && !hasOutput) {
-    return deny('gate:hard-cap', '本轮产出目标未达成且额度已用尽，停手汇报', null, 'hardCap', 'gate:hard-cap');
-  }
-
-  // ---- Gate 6: first-response line (§8.4.1), consult only. From the moment a
-  // question entered, no first conclusion by the threshold denies the next
-  // call. Owned by `budget.consultEnabled`: turning the consult feature off in
-  // the panel leaves this gate dormant. A message that never started a question
-  // clock (no question mark, or a resumed turn) is NOT late — fail-closed here
-  // denied ordinary non-question work at second zero and broke memory upkeep.
-  if (settings?.budget?.consultEnabled !== false && record?.auth === AUTH_CONSULT && !hasOutput) {
-    const thresholdSec = positiveInt(lim.firstResponseSec, defaultBudgetConfig().firstResponseSec);
-    const questionAt = positiveInt(record?.questionAt, null);
-    if (questionAt !== null && now - questionAt >= thresholdSec * 1000) {
-      return deny(
-        'gate:first-response',
-        `咨询态到首响线（${String(thresholdSec)} 秒）还没给第一句结论，先收口再查`,
-        null,
-        'firstResponse',
-        'gate:first-response',
-      );
-    }
   }
 
   return { allow: true, rule: 'gate:allow', detail: null, level: null, gate: null, reason: 'gate:allow' };
-}
-
-/**
- * Advance a record by one tool call. Callers run this AFTER `decideHardGate`
- * returns allow, so a denied call does not spend a step. Read-only calls spend
- * both `steps` and `readonlySteps`; acts spend only `steps`.
- *
- * @param record - the session budget record.
- * @param readonly - whether the tool was a read-only one.
- * @param now - timestamp.
- */
-export function spendStep(record, readonly, now = Date.now()) {
-  return countStep(record, readonly === true, now);
 }
 
 /** The target named by an install call, for scope matching and the ledger. */
@@ -379,16 +294,6 @@ function installTarget(tool, args) {
 function stripPath(word) {
   const cut = Math.max(word.lastIndexOf('\\'), word.lastIndexOf('/'));
   return cut === -1 ? word : word.slice(cut + 1);
-}
-
-/** A finite non-negative integer, or zero. */
-function nonNegativeInt(value) {
-  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
-}
-
-/** A finite positive integer, or the fallback. */
-function positiveInt(value, fallback) {
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
 /** Build a deny decision. `reason` is kept separate from `rule` for the ledger. */

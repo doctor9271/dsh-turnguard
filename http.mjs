@@ -14,8 +14,8 @@
 import { resolveMode, withWorkspaceMode, workspaceEntry, workspaceKey } from './scope.mjs';
 import { hasAnyEntry } from './models.mjs';
 import { applySwitch, viewOf } from './switch.mjs';
-import { BUDGET_PRESETS, MODE_PRESETS, defaultBudgetConfig } from './defaults.mjs';
-import { BUDGET_FIELDS } from './budget.mjs';
+import { defaultTimeLimitConfig } from './defaults.mjs';
+import { timeLimitOf } from './budget.mjs';
 
 /** Everything the panel talks to. */
 export const BASE_PATH = '/dsh-turnguard/api';
@@ -160,44 +160,36 @@ export function stateView(api, query) {
 }
 
 /**
- * The budget picture the panel renders.
+ * The per-mode time-limit picture the panel renders.
  *
- * The record itself is normalised by the plugin's `budget()` outlet, so this layer
- * never guesses at a missing or malformed record — it only turns the remaining
- * headroom into the alerts a person needs to see. An alert is a limit that is still
- * configured (> 0) but has run out (remaining === 0): the next tool call of that
- * kind is exactly what the gate refuses. A limit of 0 is "not in use", not "used
- * up", and must not raise a red bar.
+ * The record comes normalised from the plugin's `budget()` outlet; this layer adds
+ * the frozen mode, computes elapsed/remaining seconds against the current config
+ * and raises an alert only when the limit is actually reached (or, in full mode,
+ * never — full is unlimited and must not show a red bar).
  *
  * @param api - see {@link panelApi}.
- * @param query - `{ session }` from the URL.
+ * @param query - `{ session, cwd? }` from the URL.
  */
 export function budgetView(api, query) {
   const sessionId = String(query?.session ?? '');
-  const data = api.budget(sessionId);
-  const limits = data?.limits ?? {};
-  const remaining = data?.remaining ?? {};
-  const alerts = [];
-  if (Number(limits.totalSec) > 0 && Number(remaining.timeSec) === 0) alerts.push('timeSec');
-  if (Number(limits.steps) > 0 && Number(remaining.steps) === 0) alerts.push('steps');
-  if (Number(limits.readonlyCap) > 0 && Number(remaining.readonlySteps) === 0) alerts.push('readonlySteps');
-  if (Number(limits.outputGoal) > 0 && Number(remaining.outputFiles) === 0) alerts.push('outputFiles');
-  // The second level of the switch needs three facts the budget record alone does
-  // not carry: which mode is in force (decides which presets are offered), the
-  // documented numbers for each preset (to restore defaults), and the list this mode
-  // offers. Sending them here keeps the client a pure renderer — it never re-derives
-  // "read has no long preset" and so cannot disagree with the gate.
+  const record = api.budget(sessionId) ?? {};
   const config = api.config();
   const resolved = resolveMode(api.state(), config, sessionId, String(query?.cwd ?? ''));
   const mode = resolved.mode;
+  const timer = timeLimitOf(record, mode, config, Date.now());
   return {
     ok: true,
     session: sessionId,
-    ...data,
-    alerts,
     mode,
-    presets: config.budget?.presets ?? defaultBudgetConfig().presets,
-    offered: MODE_PRESETS[mode] ?? [],
+    auth: record.auth ?? 'consult',
+    startedAt: record.startedAt ?? null,
+    updatedAt: record.updatedAt ?? null,
+    ...timer,
+    alerts: timer.exceeded ? ['timeSec'] : [],
+    limits: {
+      readSec: config?.timeLimit?.readSec ?? defaultTimeLimitConfig().readSec,
+      execSec: config?.timeLimit?.execSec ?? defaultTimeLimitConfig().execSec,
+    },
   };
 }
 
@@ -219,53 +211,6 @@ export function todoView(api, query) {
     interval: Number(data?.interval ?? 0),
     stale: data?.stale === true,
   };
-}
-
-/**
- * The second level of the switch: a preset chosen under a mode.
- *
- * Two rules keep this write honest:
- *   1. the preset must be one that mode offers — `read` never gets `long`, because a
- *      forty-minute consult is the failure the gate exists to stop. A request that
- *      names `long` under `read` is refused, not silently downgraded.
- *   2. every number is checked as a positive integer; a bad one is reported as
- *      ignored and the preset default stands. A string "60" must never become a
- *      different limit than the one shown in the panel.
- *
- * When `custom` is false the five numbers are ignored entirely and the preset's
- * documented defaults are written — this is the "点预设恢复默认" behaviour.
- *
- * @param api - see {@link panelApi}.
- * @param body - `{ session, mode, preset, custom?, limits? }`.
- */
-export function applyPreset(api, body) {
-  const sessionId = String(body?.session ?? '');
-  if (sessionId === '') return { status: 400, body: { ok: false, message: '选预设要带对话 id。' } };
-  const mode = String(body?.mode ?? '');
-  const offered = MODE_PRESETS[mode];
-  if (offered === undefined) return { status: 400, body: { ok: false, message: '档位只能是 read、exec 或 full。' } };
-  const preset = String(body?.preset ?? '');
-  if (!BUDGET_PRESETS.includes(preset)) {
-    return { status: 400, body: { ok: false, message: '预设只能是 quick、standard 或 long。' } };
-  }
-  if (!offered.includes(preset)) {
-    return { status: 400, body: { ok: false, message: `${mode} 档不提供 ${preset} 预设。` } };
-  }
-
-  const custom = body?.custom === true;
-  const ignored = [];
-  const limits = {};
-  if (custom) {
-    for (const field of BUDGET_FIELDS) {
-      if (body?.limits?.[field] === undefined) continue;
-      const value = Number(body.limits[field]);
-      if (Number.isFinite(value) && value > 0) limits[field] = Math.floor(value);
-      else ignored.push(`limits.${field}`);
-    }
-  }
-
-  const view = api.applyPreset(sessionId, preset, custom, limits);
-  return { status: 200, body: { ok: true, session: sessionId, mode, preset, custom, ...view, ignored } };
 }
 
 /**
@@ -331,7 +276,7 @@ export function changeMode(api, body) {
  * a panel that can rewrite the lock is a panel that can pick it.
  *
  * @param api - see {@link panelApi}.
- * @param patch - `{ models?, hosts?, limits?, budget?, dryRun? }`.
+ * @param patch - `{ models?, hosts?, limits?, timeLimit?, dryRun? }`.
  */
 export function patchConfig(api, patch) {
   const config = api.config();
@@ -403,71 +348,50 @@ export function patchConfig(api, patch) {
     }
   }
 
-  if (patch?.budget !== undefined) {
-    // The budget is the one setting that can *tighten* the gate, so every number is
-    // checked as a positive integer and every preset name is checked against the
-    // three known ones. A bad value is reported as ignored, never stored: a string
-    // "60" or a negative would read as a different limit than the one shown here.
-    const budget = { ...(config.budget ?? defaultBudgetConfig()) };
-    const presets = { ...(budget.presets ?? {}) };
-    let presetChanged = false;
-    if (patch.budget.defaultPreset !== undefined) {
-      if (BUDGET_PRESETS.includes(patch.budget.defaultPreset)) {
-        budget.defaultPreset = patch.budget.defaultPreset;
-        changed.push('budget.defaultPreset');
-      } else ignored.push('budget.defaultPreset');
-    }
-    if (patch.budget.firstResponseSec !== undefined) {
-      const value = Number(patch.budget.firstResponseSec);
-      if (Number.isFinite(value) && value > 0) {
-        budget.firstResponseSec = Math.floor(value);
-        changed.push('budget.firstResponseSec');
-      } else ignored.push('budget.firstResponseSec');
-    }
-    // The consult gate is an on/off switch, so a boolean is the only accepted
-    // shape. A string "false" would be truthy in JS and silently leave the
-    // gate on while the panel showed it off — report it, never store it.
-    if (patch.budget.consultEnabled !== undefined) {
-      if (typeof patch.budget.consultEnabled === 'boolean') {
-        budget.consultEnabled = patch.budget.consultEnabled;
-        changed.push('budget.consultEnabled');
-      } else ignored.push('budget.consultEnabled');
-    }
-    // Autonomous tool prefixes: accepts an array of non-empty strings. An empty
-    // array is a real instruction ("exclude nothing"), so it is stored.
-    if (patch.budget.autonomousTools !== undefined) {
-      if (Array.isArray(patch.budget.autonomousTools) && patch.budget.autonomousTools.every((v) => typeof v === 'string')) {
-        budget.autonomousTools = patch.budget.autonomousTools.filter((v) => v.trim() !== '');
-        changed.push('budget.autonomousTools');
-      } else ignored.push('budget.autonomousTools');
-    }
-    const BUDGET_FIELDS = ['totalSec', 'firstDraftSec', 'steps', 'readonlyCap', 'outputGoal'];
-    // A preset name that is not one of the three is reported, never stored: a typo
-    // like `budget.presets.forever` must not look like a setting that took effect.
-    for (const name of Object.keys(patch.budget.presets ?? {})) {
-      if (!BUDGET_PRESETS.includes(name)) ignored.push(`budget.presets.${name}`);
-    }
-    for (const name of BUDGET_PRESETS) {
-      const raw = patch.budget.presets?.[name];
-      if (raw === undefined) continue;
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-        ignored.push(`budget.presets.${name}`);
-        continue;
+  if (patch?.budget !== undefined) ignored.push('budget');
+
+  if (patch?.timeLimit !== undefined) {
+    // Only the two mode limits are writable. `full` is always unlimited and has no
+    // number; every other key is reported as ignored, never stored. Each number must
+    // be a positive integer — a zero, negative or non-numeric value keeps the old
+    // number instead of becoming "unlimited".
+    const current = config.timeLimit ?? defaultTimeLimitConfig();
+    const timeLimit = {
+      readSec: Number.isFinite(current.readSec) && current.readSec > 0
+        ? Math.floor(current.readSec)
+        : defaultTimeLimitConfig().readSec,
+      execSec: Number.isFinite(current.execSec) && current.execSec > 0
+        ? Math.floor(current.execSec)
+        : defaultTimeLimitConfig().execSec,
+      autonomousTools: Array.isArray(current.autonomousTools) ? [...current.autonomousTools] : [],
+    };
+    if (patch.timeLimit !== null && typeof patch.timeLimit === 'object' && !Array.isArray(patch.timeLimit)) {
+      for (const key of Object.keys(patch.timeLimit)) {
+        if (key !== 'readSec' && key !== 'execSec' && key !== 'autonomousTools') {
+          ignored.push(`timeLimit.${key}`);
+        }
       }
-      const merged = { ...(presets[name] ?? {}) };
-      for (const field of BUDGET_FIELDS) {
-        if (raw[field] === undefined) continue;
-        const value = Number(raw[field]);
+      for (const field of ['readSec', 'execSec']) {
+        if (patch.timeLimit[field] === undefined) continue;
+        const value = Number(patch.timeLimit[field]);
         if (Number.isFinite(value) && value > 0) {
-          merged[field] = Math.floor(value);
-          changed.push(`budget.presets.${name}.${field}`);
-        } else ignored.push(`budget.presets.${name}.${field}`);
+          timeLimit[field] = Math.floor(value);
+          changed.push(`timeLimit.${field}`);
+        } else ignored.push(`timeLimit.${field}`);
       }
-      presets[name] = merged;
-      presetChanged = true;
+      if (patch.timeLimit.autonomousTools !== undefined) {
+        if (
+          Array.isArray(patch.timeLimit.autonomousTools) &&
+          patch.timeLimit.autonomousTools.every((v) => typeof v === 'string')
+        ) {
+          timeLimit.autonomousTools = patch.timeLimit.autonomousTools.filter((v) => v.trim() !== '');
+          changed.push('timeLimit.autonomousTools');
+        } else ignored.push('timeLimit.autonomousTools');
+      }
+    } else {
+      ignored.push('timeLimit');
     }
-    if (presetChanged) budget.presets = presets;
-    next.budget = budget;
+    next.timeLimit = timeLimit;
   }
 
   if (patch?.paths !== undefined) ignored.push('paths');
@@ -545,11 +469,6 @@ export async function handle(request, api) {
   if (path === `${BASE_PATH}/mode`) {
     if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 POST。' } };
     return changeMode(api, request?.body);
-  }
-
-  if (path === `${BASE_PATH}/preset`) {
-    if (method !== 'POST') return { status: 405, body: { ok: false, message: '这个地址只接受 POST。' } };
-    return applyPreset(api, request?.body);
   }
 
   if (path === `${BASE_PATH}/catalog`) {

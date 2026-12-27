@@ -2,7 +2,7 @@
  * The hard-gate slice, wired through the real Host hooks.
  *
  * hardgate.test.mjs tests the pure state machine and gate order. This suite tests
- * the seam: that `session/event` really files a user's own words into the budget,
+ * the seam: that `session/event` really files a user's own words into the turn record,
  * that `tools/pre-execute` really consults it, and that a delegate reaches the
  * root's record rather than inventing its own. One bug this pins down: the gate
  * used to look up `rootSessionOf(root)` === '' while the event handler filed under
@@ -136,13 +136,14 @@ test('a user message with an exec word and a named scope is filed into the budge
   assert.deepEqual(rec.execScope, ['lodash']);
 });
 
-test('a question wins over an exec word and starts the first-response clock', () => {
+test('a question wins over an exec word and opens no timer of its own', () => {
   const ctx = mounted();
   beginTurn(ctx);
   userMessage(ctx, '能动手装个「lodash」吗？');
   const rec = getBudgetState().sessions[SESSION];
   assert.equal(rec.auth, 'consult');
-  assert.notEqual(rec.questionAt, null);
+  assert.equal('questionAt' in rec, false);
+  assert.equal(Number.isFinite(rec.startedAt), true);
 });
 
 test('a plain message resets a prior exec grant to consult', () => {
@@ -194,19 +195,25 @@ test('without a user message the mode decision stands (no record, no hard gate)'
 // Continuation and delegation share the root's record.
 // ---------------------------------------------------------------------------
 
-test('继续 renews the budget and restores the exec grant', async () => {
+test('继续 restarts the timer and restores the exec grant', async () => {
   const ctx = mounted();
   beginTurn(ctx);
   userMessage(ctx, '动手做「X」');
-  // Spend one step through the real hook.
-  await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
-  assert.equal(getBudgetState().sessions[SESSION].used.steps, 1);
+  // Age the record past every mode's limit, as if the turn had run long.
+  const old = Date.now() - 3_600_000;
+  const aged = { ...getBudgetState().sessions[SESSION], startedAt: old, updatedAt: old };
+  applyBudgetState({ version: 1, sessions: { [SESSION]: aged } });
+  const blocked = await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
+  assert.equal(blocked.decision.kind, 'deny', 'the aged record is over the time limit');
+  assert.equal(blocked.decision.info.code, 'gate:time-limit');
 
   userMessage(ctx, '继续');
   const rec = getBudgetState().sessions[SESSION];
   assert.equal(rec.auth, 'exec');
-  assert.equal(rec.used.steps, 0, 'a renewal zeroes the spend counters');
+  assert.ok(rec.startedAt > old, 'a renewal restarts the clock');
   assert.equal(rec.used.renewals, 1);
+  const allowed = await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
+  assert.equal(allowed.nextCalled, true, 'the renewed window is open again');
 });
 
 test('a delegate reaches the root budget record, not an empty session of its own', async () => {
@@ -229,45 +236,37 @@ test('a delegate reaches the root budget record, not an empty session of its own
 });
 
 // ---------------------------------------------------------------------------
-// The consult-only first-response line fails closed when there is no answer.
+// The per-mode time limit fails closed once the window has run out.
 // ---------------------------------------------------------------------------
 
-test('an unanswered consult question past the first-response line denies the next call', async () => {
+test('a record older than its mode limit is denied with gate:time-limit', async () => {
   const ctx = mounted();
   beginTurn(ctx);
-  const old = Date.now() - 200_000;
-  // File a consult record whose question started long ago — the only way to age a
-  // clock without sleeping. A model answer would set firstResponseAt and disarm it.
-  const aged = applyUserMessage(undefined, '这个怎么弄？', execConfig(), old);
+  // A read-mode window is 5 minutes; an hour-old start is over it.
+  const aged = freshSessionBudget(Date.now() - 3_600_000);
   applyBudgetState({ version: 1, sessions: { [SESSION]: aged } });
 
   const result = await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
   assert.equal(result.decision.kind, 'deny');
-  assert.equal(result.decision.info.code, 'gate:first-response');
+  assert.equal(result.decision.info.code, 'gate:time-limit');
 });
 
-test('a first answer disarms the first-response line', async () => {
-  const ctx = mounted();
+test('full mode is unlimited even for an hours-old record', async () => {
+  const ctx = mounted({ mode: { global: 'full', workspaces: {} } });
   beginTurn(ctx);
-  const old = Date.now() - 200_000;
-  const aged = applyUserMessage(undefined, '这个怎么弄？', execConfig(), old);
-  const answered = { ...aged, firstResponseAt: Date.now() - 190_000 };
-  applyBudgetState({ version: 1, sessions: { [SESSION]: answered } });
+  const aged = freshSessionBudget(Date.now() - 99 * 3600 * 1000);
+  applyBudgetState({ version: 1, sessions: { [SESSION]: aged } });
 
   const result = await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
   assert.equal(result.nextCalled, true);
 });
 
-test('a consult record with no question stamp is not late', async () => {
+test('a fresh record is not late', async () => {
   const ctx = mounted();
   beginTurn(ctx);
-  const rec = { ...freshSessionBudget(execConfig(), 'standard', Date.now()), auth: 'consult', questionAt: null };
-  applyBudgetState({ version: 1, sessions: { [SESSION]: rec } });
+  applyBudgetState({ version: 1, sessions: { [SESSION]: freshSessionBudget(Date.now()) } });
 
   const result = await gate(ctx, 'read', { file_path: 'C:\\work\\a.txt' });
-  // No question mark means no first-response clock was ever started. The gate
-  // must not deny at second zero — that broke ordinary non-question work and
-  // the memory upkeep that runs without a user question.
   assert.equal(result.nextCalled, true);
   assert.equal(result.decision, undefined);
 });

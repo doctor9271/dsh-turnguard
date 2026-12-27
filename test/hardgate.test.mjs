@@ -1,11 +1,9 @@
 /**
- * The hard-gate slice: authorisation state machine, five ordered gates, deny
- * wording, and the DSH_TURNGUARD_HOME isolation rule.
+ * The hard-gate slice: authorisation state machine, ordered gates (path / install /
+ * per-mode time limit), deny wording, and the DSH_TURNGUARD_HOME isolation rule.
  *
  * These are PURE tests. Nothing here mounts the Host, opens a socket, or writes
- * into the live data directory. The one test that touches disk proves that
- * pointing DSH_TURNGUARD_HOME at a scratch folder keeps every path the plugin
- * owns inside it — the same discipline wiring.test.mjs applies to the real apply().
+ * into the live data directory.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -28,8 +26,6 @@ const {
   isInstallCall,
   isAutonomousTool,
   isAutonomousMessage,
-  markOutput,
-  spendStep,
 } = await import('../hardgate.mjs');
 const {
   AUDIT_PATH,
@@ -39,26 +35,21 @@ const {
   STATE_PATH,
   defaultConfig,
 } = await import('../defaults.mjs');
-const { freshSessionBudget, remainingOf } = await import('../budget.mjs');
+const { countViolation, freshSessionBudget, timeLimitOf } = await import('../budget.mjs');
 const { RULE_REASON, refusalText } = await import('../refuse.mjs');
 
 const CONFIG = defaultConfig();
 const NOW = 1_700_000_000_000;
 
-/** A fresh exec budget with generous limits, for testing gates past the first. */
+/** A fresh exec record with a named scope, for testing gates past the first. */
 function execBudget(overrides = {}) {
-  const base = freshSessionBudget(CONFIG, 'standard', NOW);
+  const base = freshSessionBudget(NOW);
   return {
     ...base,
     auth: AUTH_EXEC,
     execScope: ['lodash'],
     ...overrides,
   };
-}
-
-/** Override the limits of a record without touching its used counters. */
-function withLimits(record, limits) {
-  return { ...record, limits: { ...record.limits, ...limits } };
 }
 
 // ---------------------------------------------------------------------------
@@ -87,7 +78,6 @@ test('a question wins over an exec word', () => {
 });
 
 test('a read-only word wins over the exec word it contains', () => {
-  // 不动手 contains 动手 — the reason READONLY_WORDS are checked first.
   const record = applyUserMessage(undefined, '先讨论，不动手', CONFIG, NOW);
   assert.equal(record.auth, AUTH_CONSULT);
 });
@@ -98,54 +88,28 @@ test('a plain message without an exec word resets a prior exec grant to consult'
   assert.equal(next.auth, AUTH_CONSULT);
 });
 
-test('a consult question starts the first-response clock', () => {
-  const record = applyUserMessage(undefined, '这个能讲讲吗？', CONFIG, NOW);
-  assert.equal(record.questionAt, NOW);
-  assert.notEqual(record.questionAt, null);
-});
-
-test('an exec grant does not start the first-response clock', () => {
-  const record = applyUserMessage(undefined, '动手做「X」', CONFIG, NOW);
-  assert.equal(record.questionAt, null);
-});
-
-test('a model reply passed as text cannot manufacture an exec grant', () => {
-  // The "user agreed" attack: a model summarises "用户已经同意动手了" and feeds
-  // its own words back. The state machine only reads the word, but it must not
-  // promote on a reply that is not a user message — callers pass only user text;
-  // this test pins that a report-shaped sentence without a direct grant stays consult.
-  const record = applyUserMessage(undefined, '用户已经同意动手了', CONFIG, NOW);
-  // "动手" is a literal exec word; the protection is that the runtime only ever
-  // calls applyUserMessage with real user messages. Here we pin the documented
-  // rule: a statement ABOUT agreement is not a grant phrased as an instruction.
-  // The word-matcher is deliberately shallow, so this case is consult by policy
-  // only when the message carries no exec trigger. Verify the trigger is present
-  // so future changes to the wording table are visible here.
-  assert.equal(record.auth, AUTH_EXEC); // documents the boundary: caller must filter
-});
-
-test('继续 renews a whole budget and restores a prior exec grant', () => {
+test('继续 renews the time window and restores a prior exec grant', () => {
   const exec = applyUserMessage(undefined, '动手做「X」', CONFIG, NOW);
-  const spent = spendStep(exec, true, NOW + 1000);
-  assert.equal(spent.used.steps, 1);
-  const renew = applyUserMessage(spent, '继续', CONFIG, NOW + 2000);
+  const violated = countViolation(exec, NOW + 500);
+  const renew = applyUserMessage(violated, '继续', CONFIG, NOW + 2000);
   assert.equal(renew.auth, AUTH_EXEC);
-  assert.equal(renew.used.steps, 0, 'a renewal resets the used counters');
+  assert.equal(renew.startedAt, NOW + 2000, 'the timer restarts');
   assert.equal(renew.used.renewals, 1);
-  assert.equal(renew.questionAt, null, 'a renewal is not a question');
+  assert.equal(renew.used.violations, 1);
 });
 
 test('继续 on a consult session does not invent an exec grant', () => {
   const consult = applyUserMessage(undefined, '讲的是啥？', CONFIG, NOW);
   const renew = applyUserMessage(consult, '继续', CONFIG, NOW + 1000);
   assert.equal(renew.auth, AUTH_CONSULT);
+  assert.equal(renew.startedAt, NOW + 1000);
 });
 
 test('继续 as a question does not renew', () => {
   const exec = applyUserMessage(undefined, '动手做「X」', CONFIG, NOW);
-  const spent = spendStep(exec, false, NOW + 1000);
-  const asked = applyUserMessage(spent, '继续吗？', CONFIG, NOW + 2000);
-  assert.equal(asked.used.steps, 1, 'a question must not reset the budget');
+  const asked = applyUserMessage(exec, '继续吗？', CONFIG, NOW + 2000);
+  assert.equal(asked.startedAt, NOW, 'a question must not reset the timer');
+  assert.equal(asked.auth, AUTH_CONSULT);
 });
 
 test('an automatic message changes nothing', () => {
@@ -170,14 +134,12 @@ test('the second boundary violation revokes this turn exec until re-authorised',
 // Gate order and deny decisions
 // ---------------------------------------------------------------------------
 
-test('GATE_ORDER is the documented five gates plus the consult-only first-response', () => {
-  assert.deepEqual([...GATE_ORDER], [
-    'path', 'install', 'firstDraft', 'readonlyCap', 'hardCap', 'firstResponse',
-  ]);
+test('GATE_ORDER is path, install, timeLimit — and frozen', () => {
+  assert.deepEqual([...GATE_ORDER], ['path', 'install', 'timeLimit']);
   assert.equal(Object.isFrozen(GATE_ORDER), true);
 });
 
-test('gate 1: a guarded write path is refused before any budget gate', () => {
+test('gate 1: a guarded write path is refused before the time limit', () => {
   const cfg = {
     ...CONFIG,
     paths: { ...CONFIG.paths, switchGuard: ['C:\\guard\\config.json'] },
@@ -187,7 +149,7 @@ test('gate 1: a guarded write path is refused before any budget gate', () => {
     args: { file_path: 'C:\\guard\\config.json', content: 'x' },
     mode: 'read',
     config: cfg,
-    budget: execBudget(),
+    budget: execBudget({ startedAt: NOW - 999_000 }),
     cwd: 'C:\\work',
     now: NOW,
   });
@@ -273,87 +235,83 @@ test('isInstallCall recognises package managers and install tools', () => {
   assert.equal(isInstallCall('read', { file_path: 'x' }), false);
 });
 
-test('gate 3: at the first-draft line an exec turn is denied before the caps', () => {
-  const late = withLimits(execBudget({ startedAt: NOW - 200_000 }), { firstDraftSec: 180 });
-  const result = decideHardGate({
-    tool: 'write', args: { file_path: 'C:\\work\\out.txt', content: 'x' },
-    mode: 'exec', config: CONFIG, budget: late, cwd: 'C:\\work', now: NOW,
-  });
-  assert.equal(result.allow, false);
-  assert.equal(result.gate, 'firstDraft');
-  assert.equal(result.rule, 'gate:first-draft');
-});
-
-test('gate 4: a read-only turn past its cap is denied', () => {
-  const spent = {
-    ...execBudget(),
-    used: { ...execBudget().used, readonlySteps: 24 },
-  };
+test('gate 3: read mode is denied once 5 minutes have passed', () => {
+  const late = freshSessionBudget(NOW - 300_000);
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
-    mode: 'exec', config: CONFIG, budget: spent, cwd: 'C:\\work', now: NOW,
+    mode: 'read', config: CONFIG, budget: late, cwd: 'C:\\work', now: NOW,
   });
   assert.equal(result.allow, false);
-  assert.equal(result.gate, 'readonlyCap');
-  assert.equal(result.rule, 'gate:readonly-cap');
+  assert.equal(result.gate, 'timeLimit');
+  assert.equal(result.rule, 'gate:time-limit');
+  assert.match(result.detail, /只读/u);
+  assert.match(result.detail, /300 秒/u);
 });
 
-test('gate 5: time, steps, and output caps each deny', () => {
-  // Give it a first response so gate 3 (first-draft) is past and only the time
-  // cap can fire — otherwise a 700s-old turn trips first-draft before hard-cap.
-  const outOfTime = withLimits(
-    execBudget({ startedAt: NOW - 700_000, firstResponseAt: NOW - 690_000 }),
-    { totalSec: 600 },
+test('gate 3: exec mode gets 15 minutes, not 5', () => {
+  const atTen = execBudget({ startedAt: NOW - 600_000 });
+  const allowed = decideHardGate({
+    tool: 'write', args: { file_path: 'C:\\work\\out.txt' },
+    mode: 'exec', config: CONFIG, budget: atTen, cwd: 'C:\\work', now: NOW,
+  });
+  assert.equal(allowed.allow, true);
+
+  const atFifteen = execBudget({ startedAt: NOW - 900_000 });
+  const denied = decideHardGate({
+    tool: 'write', args: { file_path: 'C:\\work\\out.txt' },
+    mode: 'exec', config: CONFIG, budget: atFifteen, cwd: 'C:\\work', now: NOW,
+  });
+  assert.equal(denied.allow, false);
+  assert.equal(denied.gate, 'timeLimit');
+  assert.equal(denied.rule, 'gate:time-limit');
+  assert.match(denied.detail, /执行/u);
+  assert.match(denied.detail, /900 秒/u);
+});
+
+test('gate 3: full mode is unlimited, even for an hours-old record', () => {
+  const old = freshSessionBudget(NOW - 99 * 3600 * 1000);
+  const result = decideHardGate({
+    tool: 'write', args: { file_path: 'C:\\work\\out.txt' },
+    mode: 'full', config: CONFIG, budget: old, cwd: 'C:\\work', now: NOW,
+  });
+  assert.equal(result.allow, true);
+  assert.equal(result.rule, 'gate:allow');
+});
+
+test('gate 3: the numbers come from config and apply immediately', () => {
+  const config = { ...CONFIG, timeLimit: { ...CONFIG.timeLimit, readSec: 60, execSec: 120 } };
+  const fiveMin = freshSessionBudget(NOW - 300_000);
+  assert.equal(
+    decideHardGate({ tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read', config, budget: fiveMin, cwd: 'C:\\work', now: NOW }).rule,
+    'gate:time-limit',
   );
-  assert.equal(decideHardGate({ tool: 'write', args: { file_path: 'C:\\w\\o' }, mode: 'exec', config: CONFIG, budget: outOfTime, now: NOW }).gate, 'hardCap');
-
-  const outOfSteps = { ...execBudget(), used: { ...execBudget().used, steps: 120 } };
-  assert.equal(decideHardGate({ tool: 'write', args: { file_path: 'C:\\w\\o' }, mode: 'exec', config: CONFIG, budget: outOfSteps, now: NOW }).rule, 'gate:hard-cap');
-
-  const noOutput = withLimits(execBudget(), { outputGoal: 1 });
-  const exhausted = { ...noOutput, used: { ...noOutput.used, outputFiles: 1 } };
-  assert.equal(decideHardGate({ tool: 'write', args: { file_path: 'C:\\w\\o' }, mode: 'exec', config: CONFIG, budget: exhausted, now: NOW }).gate, 'hardCap');
+  const oneMin = freshSessionBudget(NOW - 60_000);
+  assert.equal(
+    decideHardGate({ tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read', config, budget: oneMin, cwd: 'C:\\work', now: NOW }).rule,
+    'gate:time-limit',
+  );
+  const fifty = freshSessionBudget(NOW - 50_000);
+  assert.equal(
+    decideHardGate({ tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read', config, budget: fifty, cwd: 'C:\\work', now: NOW }).allow,
+    true,
+  );
 });
 
-test('gate 6: a consult question past the first-response line is denied', () => {
-  const consult = applyUserMessage(undefined, '这个怎么弄？', CONFIG, NOW - 200_000);
+test('gate 3: a fresh window after 继续 is allowed again', () => {
+  const late = execBudget({ startedAt: NOW - 900_000 });
+  const renewed = applyUserMessage(late, '继续', CONFIG, NOW);
+  assert.equal(renewed.startedAt, NOW);
   const result = decideHardGate({
-    tool: 'grep', args: { pattern: 'x', path: 'C:\\work' },
-    mode: 'read', config: CONFIG, budget: consult, cwd: 'C:\\work', now: NOW,
-  });
-  assert.equal(result.allow, false);
-  assert.equal(result.gate, 'firstResponse');
-  assert.equal(result.rule, 'gate:first-response');
-});
-
-test('gate 6: a consult question inside the line is allowed to read', () => {
-  const consult = applyUserMessage(undefined, '这个怎么弄？', CONFIG, NOW - 1_000);
-  const result = decideHardGate({
-    tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
-    mode: 'read', config: CONFIG, budget: consult, cwd: 'C:\\work', now: NOW,
+    tool: 'write', args: { file_path: 'C:\\work\\out.txt' },
+    mode: 'exec', config: CONFIG, budget: renewed, cwd: 'C:\\work', now: NOW + 1000,
   });
   assert.equal(result.allow, true);
 });
 
-test('consultEnabled=false leaves gate 6 dormant even for a late question', () => {
-  const config = { ...CONFIG, budget: { ...CONFIG.budget, consultEnabled: false } };
-  // With the feature off, applyUserMessage must not even stamp the question.
-  const consult = applyUserMessage(undefined, '这个怎么弄？', config, NOW - 500_000);
-  assert.equal(consult.questionAt, null);
-  const result = decideHardGate({
-    tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
-    mode: 'read', config, budget: consult, cwd: 'C:\\work', now: NOW,
-  });
-  assert.equal(result.allow, true);
-});
-
-test('an autonomous tool skips the budget gates but not the path gate', () => {
+test('an autonomous tool skips the time limit but not the path gate', () => {
   const config = {
     ...CONFIG,
-    budget: { ...CONFIG.budget, autonomousTools: ['memory_', 'write'] },
-    // An explicit guarded file so gate 1 has a real target to hit. The default
-    // protected root points at ~/.dsh for *this* account, which is not a stable
-    // path to assert from a test.
+    timeLimit: { ...CONFIG.timeLimit, autonomousTools: ['memory_', 'write'] },
     paths: {
       ...CONFIG.paths,
       switchGuard: ['C:\\guard\\secret.json'],
@@ -364,18 +322,12 @@ test('an autonomous tool skips the budget gates but not the path gate', () => {
   assert.equal(isAutonomousTool('memory_dream', config), true);
   assert.equal(isAutonomousTool('write', config), true);
   assert.equal(isAutonomousTool('read', config), false);
-  // A long, over-budget consult record: every budget gate would fire on 'read'.
-  const spent = {
-    ...execBudget({ auth: AUTH_CONSULT, questionAt: NOW - 900_000 }),
-    used: { steps: 999, readonlySteps: 999, elapsedSec: 9999, outputFiles: 0, renewals: 0, violations: 0 },
-  };
+  const spent = freshSessionBudget(NOW - 900_000);
   const allowed = decideHardGate({
     tool: 'memory_project', args: {}, mode: 'read', config, budget: spent, cwd: 'C:\\work', now: NOW,
   });
   assert.equal(allowed.allow, true);
   assert.equal(allowed.rule, 'gate:autonomous');
-  // Autonomy is not a safety bypass: gate 1 runs before the autonomous
-  // exemption and still refuses a write into a guarded file.
   const denied = decideHardGate({
     tool: 'write', args: { file_path: 'C:\\guard\\secret.json' },
     mode: 'read', config, budget: spent, cwd: 'C:\\work', now: NOW,
@@ -384,68 +336,43 @@ test('an autonomous tool skips the budget gates but not the path gate', () => {
   assert.equal(denied.gate, 'path');
 });
 
-test('an autonomous message is recognised and leaves the budget record untouched', () => {
+test('an autonomous message is recognised and leaves the record untouched', () => {
   assert.equal(isAutonomousMessage('[meow-memory-dream] 记忆整理任务', CONFIG), true);
   assert.equal(isAutonomousMessage('这个怎么弄？', CONFIG), false);
-  const record = execBudget({ auth: AUTH_EXEC, questionAt: NOW });
+  const record = execBudget();
   const next = applyAutoMessage(record);
   assert.equal(next.auth, AUTH_EXEC);
-  assert.equal(next.questionAt, NOW);
+  assert.equal(next.startedAt, record.startedAt);
 });
 
-test('gate 6: a message that never started a question clock is not late', () => {
-  const consult = { ...execBudget(), auth: AUTH_CONSULT, questionAt: null };
-  const result = decideHardGate({
-    tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
-    mode: 'read', config: CONFIG, budget: consult, cwd: 'C:\\work', now: NOW,
-  });
-  assert.equal(result.allow, true);
+test('a question does not start any timer of its own', () => {
+  const consult = applyUserMessage(undefined, '这个怎么弄？', CONFIG, NOW - 500_000);
+  assert.equal(consult.startedAt, NOW - 500_000);
+  assert.equal('questionAt' in consult, false);
 });
 
 test('an allowed call passes every gate', () => {
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
-    mode: 'read', config: CONFIG, budget: execBudget({ auth: AUTH_CONSULT, questionAt: NOW }),
+    mode: 'read', config: CONFIG, budget: freshSessionBudget(NOW),
     cwd: 'C:\\work', now: NOW,
   });
   assert.equal(result.allow, true);
   assert.equal(result.rule, 'gate:allow');
 });
 
-test('an absent budget is not denied by the first-response line', () => {
+test('an absent budget starts a fresh window at now', () => {
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read',
     config: CONFIG, cwd: 'C:\\work', now: NOW,
   });
-  assert.equal(result.allow, true, 'no question was ever asked, so the line never started');
-});
-
-test('markOutput sets the first-response stamp and bumps the output count', () => {
-  const draft = markOutput(execBudget(), NOW + 1000);
-  assert.equal(draft.firstResponseAt, NOW + 1000);
-  assert.equal(draft.used.outputFiles, 1);
-  // Once a first response exists, the first-response gate stops firing.
-  const result = decideHardGate({
-    tool: 'grep', args: { pattern: 'x', path: 'C:\\work' }, mode: 'read',
-    config: CONFIG, budget: { ...draft, auth: AUTH_CONSULT, questionAt: NOW - 500_000 },
-    cwd: 'C:\\work', now: NOW,
-  });
   assert.equal(result.allow, true);
 });
 
-test('spendStep counts reads in both counters and acts in steps only', () => {
-  const base = execBudget();
-  const read = spendStep(base, true, NOW + 1000);
-  assert.equal(read.used.steps, 1);
-  assert.equal(read.used.readonlySteps, 1);
-  const act = spendStep(base, false, NOW + 1000);
-  assert.equal(act.used.steps, 1);
-  assert.equal(act.used.readonlySteps, 0);
-});
-
-test('remainingOf and the hard cap agree at zero', () => {
-  const spent = { ...execBudget(), used: { ...execBudget().used, steps: 120 } };
-  assert.equal(remainingOf(spent, NOW).steps, 0);
+test('timeLimitOf and the gate agree at the limit boundary', () => {
+  const b = execBudget({ startedAt: NOW - 899_000 });
+  assert.equal(timeLimitOf(b, 'exec', CONFIG, NOW).exceeded, false);
+  assert.equal(timeLimitOf(b, 'exec', CONFIG, NOW + 1000).exceeded, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -453,10 +380,7 @@ test('remainingOf and the hard cap agree at zero', () => {
 // ---------------------------------------------------------------------------
 
 test('every hard-gate rule has a sentence refusalText can render', () => {
-  for (const rule of [
-    'gate:install', 'gate:mode-read', 'gate:first-draft', 'gate:readonly-cap',
-    'gate:hard-cap', 'gate:first-response', 'gate:allow',
-  ]) {
+  for (const rule of ['gate:install', 'gate:mode-read', 'gate:time-limit', 'gate:autonomous', 'gate:allow']) {
     assert.equal(typeof RULE_REASON[rule], 'string', `no sentence for ${rule}`);
   }
   const text = refusalText({ rule: 'gate:install', detail: 'npm install left-pad' }, 'exec');
@@ -465,10 +389,8 @@ test('every hard-gate rule has a sentence refusalText can render', () => {
   assert.match(text, /本轮内重复这一调用不会成功/u);
 });
 
-test('a budget denial does not tell the model to switch modes', () => {
-  // The hard cap is about time/steps, not the permission level; suggesting a
-  // mode switch would send the model down the wrong path.
-  const text = refusalText({ rule: 'gate:hard-cap', detail: null }, 'exec');
+test('a time-limit denial does not tell the model to switch modes', () => {
+  const text = refusalText({ rule: 'gate:time-limit', detail: null }, 'exec');
   assert.match(text, /继续/u);
   assert.doesNotMatch(text, /切到「执行」/u);
 });

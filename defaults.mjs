@@ -63,45 +63,22 @@ const DSH_ROOT = agreesWithPortable ? PORTABLE_HOME : DSH_HOME;
 /** The profile tree that `plugin_manager` writes into. */
 const PROFILE_ROOT = agreesWithPortable ? `${PORTABLE_HOME}\\profiles` : join(DSH_HOME, 'profiles');
 
-/** Preset names, weakest first. */
-export const BUDGET_PRESETS = /** @type {const} */ (['quick', 'standard', 'long']);
-/** Preset used when the owner has not picked one. */
-export const BUDGET_DEFAULT_PRESET = 'standard';
-/** Presets offered while the gate is read-only; exec/full offer all three. */
-export const READ_ONLY_PRESETS = /** @type {const} */ (['quick', 'standard']);
-/**
- * Which presets a mode offers. `read` deliberately omits `long`: a consult/read
- * turn that runs for forty minutes is the exact "不肯收口" failure the gate exists
- * to stop. exec/full get all three. Kept here so the client and the config writer
- * cannot disagree about what a person is allowed to pick.
- */
-export const MODE_PRESETS = /** @type {const} */ ({
-  read: READ_ONLY_PRESETS,
-  exec: BUDGET_PRESETS,
-  full: BUDGET_PRESETS,
-});
+/** 只读档每轮默认最多 5 分钟（秒）。 */
+export const DEFAULT_READ_LIMIT_SEC = 300;
+/** 执行档每轮默认最多 15 分钟（秒）。 */
+export const DEFAULT_EXEC_LIMIT_SEC = 900;
 
 /**
- * The three budget presets from 再开发文档 8.3. Times are seconds.
- * These are the documented defaults; the panel may override each number.
+ * 按档位的时长上限。不再有预算预设：只有 read / exec 两个秒数，面板可直接改；
+ * full 档恒为不限制（0 表示不限，仅内部读取用，不写进配置）。
+ *
+ * autonomousTools 是后台自主工具前缀（如记忆整理 dream），它们不属于
+ * "一轮人问人答"的计时/限流范围，命中时跳过时长闸；path/install 闸仍然生效。
  */
-export function defaultBudgetConfig() {
+export function defaultTimeLimitConfig() {
   return {
-    presets: {
-      quick: { totalSec: 900, firstDraftSec: 180, steps: 40, readonlyCap: 12, outputGoal: 1 },
-      standard: { totalSec: 3600, firstDraftSec: 600, steps: 120, readonlyCap: 24, outputGoal: 1 },
-      long: { totalSec: 10800, firstDraftSec: 1800, steps: 320, readonlyCap: 48, outputGoal: 1 },
-    },
-    defaultPreset: BUDGET_DEFAULT_PRESET,
-    // 8.4.1: a consult/read-only question with no first conclusion by this line
-    // denies the next tool call; in dryRun the denial is only recorded.
-    firstResponseSec: 120,
-    // 咨询态（首响线）总开关。关掉后 gate 6 完全不启用，问句也不再打首响戳；
-    // 首版线/只读上限/步数硬顶照常，因为那些不是"咨询态"专属。
-    consultEnabled: true,
-    // 自主运行工具前缀：后台自主任务（如记忆整理 dream）用的工具不属于
-    // "一轮人问人答"的预算框架。命中的调用跳过 gate 3-6，path/install 闸仍生效。
-    // 前缀匹配，所以 'memory_' 盖住 memory_dream/memory_read/... 整套工具。
+    readSec: DEFAULT_READ_LIMIT_SEC,
+    execSec: DEFAULT_EXEC_LIMIT_SEC,
     autonomousTools: ['memory_'],
   };
 }
@@ -162,7 +139,7 @@ export function defaultConfig() {
     tools: {
       readonly: {},
     },
-    budget: defaultBudgetConfig(),
+    timeLimit: defaultTimeLimitConfig(),
     // Todo reminder: how many steps since the last `todo_write` before the panel
     // says "已 N 步未更新". Observation only — the plugin never advances a todo.
     todo: { interval: TODO_DEFAULT_INTERVAL },
@@ -182,9 +159,10 @@ export function defaultState() {
 export function mergeConfig(raw) {
   const base = defaultConfig();
   if (raw === null || typeof raw !== 'object') return base;
+  const { budget: legacyBudget, ...rest } = raw;
   return {
     ...base,
-    ...raw,
+    ...rest,
     version: 1,
     mode: {
       ...base.mode,
@@ -205,43 +183,30 @@ export function mergeConfig(raw) {
     },
     limits: { ...base.limits, ...(raw.limits ?? {}) },
     tools: { readonly: statedNames(raw.tools?.readonly) },
-    budget: mergeBudget(raw.budget),
+    timeLimit: mergeTimeLimit(raw.timeLimit, raw.budget),
     todo: { interval: positiveInt(raw.todo?.interval, TODO_DEFAULT_INTERVAL) },
     dryRun: raw.dryRun !== false,
   };
 }
 
 /**
- * Fill a hand-edited budget config with defaults. An invalid number never becomes
- * "unlimited": it falls back to the documented default, which is the fail-closed
- * direction for a budget gate.
- * @param raw - whatever `budget` held on disk.
+ * Fill a hand-edited time-limit config with defaults. An invalid number falls back
+ * to the documented default (fail-closed), never to "unlimited" or "zero".
+ *
+ * `legacy` is the old `budget` block: a config written by an older version keeps
+ * its autonomous tool prefixes when the new block is absent, then the old block
+ * stops being read.
  */
-function mergeBudget(raw) {
-  const base = defaultBudgetConfig();
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return base;
-  const presets = {};
-  for (const name of BUDGET_PRESETS) {
-    presets[name] = mergePreset(base.presets[name], raw.presets?.[name]);
-  }
+function mergeTimeLimit(raw, legacy) {
+  const base = defaultTimeLimitConfig();
+  const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   return {
-    presets,
-    defaultPreset: BUDGET_PRESETS.includes(raw.defaultPreset) ? raw.defaultPreset : base.defaultPreset,
-    firstResponseSec: positiveInt(raw.firstResponseSec, base.firstResponseSec),
-    consultEnabled: raw.consultEnabled !== false,
-    autonomousTools: arrayOf(raw.autonomousTools, base.autonomousTools),
-  };
-}
-
-/** One preset, with each bad number replaced by its default. */
-function mergePreset(base, raw) {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { ...base };
-  return {
-    totalSec: positiveInt(raw.totalSec, base.totalSec),
-    firstDraftSec: positiveInt(raw.firstDraftSec, base.firstDraftSec),
-    steps: positiveInt(raw.steps, base.steps),
-    readonlyCap: positiveInt(raw.readonlyCap, base.readonlyCap),
-    outputGoal: positiveInt(raw.outputGoal, base.outputGoal),
+    readSec: positiveInt(source?.readSec, base.readSec),
+    execSec: positiveInt(source?.execSec, base.execSec),
+    autonomousTools: arrayOf(
+      source?.autonomousTools ?? legacy?.autonomousTools,
+      base.autonomousTools,
+    ),
   };
 }
 

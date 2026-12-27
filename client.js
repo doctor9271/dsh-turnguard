@@ -210,21 +210,13 @@ window.__ModuleLoader__.load({
       'limits.heading': '限速与扫描',
       'limits.cooldown': '同一地址冷却（秒）',
       'limits.scanlines': '只扫脚本前 N 行',
-      'limits.firstResponse': '咨询态首响线（秒）',
-      'limits.firstResponseHint': '问句进来后这么久还没给第一句结论，就拦下一次调用。要彻底关掉这条线，取消上面的勾选。',
-      'limits.consultToggle': '启用咨询态首响线',
+      'limits.timeHeading': '档位时长上限',
+      'limits.timeHint': '按当前档位限制每轮工具调用的总时长；到点后停手汇报，发「继续」重新计时。全权档不受限制。负数或空值会被忽略并保留原值。',
+      'limits.readSec': '只读档上限（秒，默认 300）',
+      'limits.execSec': '执行档上限（秒，默认 900）',
+      'limits.fullUnlimited': '全权档：不限制时长',
       'limits.autonomous': '自主运行工具（前缀，每行一个）',
-      'limits.autonomousHint': '这些工具是后台自主任务（如记忆整理），不计入步数/首响线等对话预算；路径与安装闸仍拦。',
-      'limits.budgetHeading': '预算额度（可自设）',
-      'limits.budgetHint': '三档各自的总时长、首版线、步数、只读上限、产出目标都由你定，负数或空值会被忽略并保留原值。',
-      'limits.preset.quick': '快速档',
-      'limits.preset.standard': '标准档',
-      'limits.preset.long': '长任务档',
-      'limits.field.totalSec': '总时长（秒）',
-      'limits.field.firstDraftSec': '首版线（秒）',
-      'limits.field.steps': '步数上限',
-      'limits.field.readonlyCap': '只读步数上限',
-      'limits.field.outputGoal': '产出目标数',
+      'limits.autonomousHint': '这些工具是后台自主任务（如记忆整理），不计入本轮时长上限；路径与安装闸仍拦。',
       'limits.save': '保存',
 
       'dryrun.title': '观察模式',
@@ -419,21 +411,13 @@ window.__ModuleLoader__.load({
       'limits.heading': 'Rate and scanning',
       'limits.cooldown': 'Per-host cooldown (s)',
       'limits.scanlines': 'Scan first N lines of a script',
-      'limits.firstResponse': 'Consult first-response line (s)',
-      'limits.firstResponseHint': 'Once a question starts the clock, no conclusion by then denies the next call. To turn the line off entirely, uncheck the box above.',
-      'limits.consultToggle': 'Enable consult first-response line',
+      'limits.timeHeading': 'Per-mode time limit',
+      'limits.timeHint': 'Caps the wall-clock time of tool calls per turn for the mode in force; when time is up the turn stops and "继续" restarts the clock. Full mode is unlimited. Negative or empty values are ignored and keep the old value.',
+      'limits.readSec': 'Read mode limit (s, default 300)',
+      'limits.execSec': 'Exec mode limit (s, default 900)',
+      'limits.fullUnlimited': 'Full mode: no time limit',
       'limits.autonomous': 'Autonomous tools (prefix, one per line)',
-      'limits.autonomousHint': 'These are background chores (e.g. memory upkeep): they skip step/first-response budgets. Path and install gates still apply.',
-      'limits.budgetHeading': 'Budget limits (editable)',
-      'limits.budgetHint': 'Set total time, first-draft line, steps, read-only cap and output goal for each preset. Negative or empty values are ignored and keep the old value.',
-      'limits.preset.quick': 'Quick',
-      'limits.preset.standard': 'Standard',
-      'limits.preset.long': 'Long',
-      'limits.field.totalSec': 'Total time (s)',
-      'limits.field.firstDraftSec': 'First draft line (s)',
-      'limits.field.steps': 'Step cap',
-      'limits.field.readonlyCap': 'Read-only step cap',
-      'limits.field.outputGoal': 'Output goal',
+      'limits.autonomousHint': 'These are background chores (e.g. memory upkeep): they skip the per-turn time limit. Path and install gates still apply.',
       'limits.save': 'Save',
 
       'dryrun.title': 'Observation mode',
@@ -1575,14 +1559,9 @@ window.__ModuleLoader__.load({
       const [hostsText, setHostsText] = useState('');
       const [cooldown, setCooldown] = useState('');
       const [scanLines, setScanLines] = useState('');
-      const [firstResponseSec, setFirstResponseSec] = useState('');
-      const [consultEnabled, setConsultEnabled] = useState(true);
+      const [readSec, setReadSec] = useState('');
+      const [execSec, setExecSec] = useState('');
       const [autonomousTools, setAutonomousTools] = useState('');
-      // Per-preset budget numbers the person can edit in the panel. Kept as strings
-      // so a half-typed number is preserved; the backend ignores non-positive values.
-      const [presetsDraft, setPresetsDraft] = useState({});
-      const presetNames = ['quick', 'standard', 'long'];
-      const presetFields = ['totalSec', 'firstDraftSec', 'steps', 'readonlyCap', 'outputGoal'];
       // Which provider's models are showing. One at a time: the strip answers "which
       // providers exist", and the grid answers "what is in this one". Keeping every
       // provider open is what made the list long in the first place.
@@ -1640,22 +1619,9 @@ window.__ModuleLoader__.load({
           setHostsText(Array.isArray(next?.hosts?.blocked) ? next.hosts.blocked.join('\n') : '');
           setCooldown(String(next?.limits?.sameHostCooldownSec ?? ''));
           setScanLines(String(next?.limits?.scriptScanLines ?? ''));
-          setFirstResponseSec(String(next?.budget?.firstResponseSec ?? ''));
-          setConsultEnabled(next?.budget?.consultEnabled !== false);
-          setAutonomousTools(Array.isArray(next?.budget?.autonomousTools) ? next.budget.autonomousTools.join('\n') : '');
-          setPresetsDraft(
-            Object.fromEntries(
-              presetNames.map((name) => {
-                const source = next?.budget?.presets?.[name] ?? {};
-                return [
-                  name,
-                  Object.fromEntries(
-                    presetFields.map((field) => [field, String(source[field] ?? '')]),
-                  ),
-                ];
-              }),
-            ),
-          );
+          setReadSec(String(next?.timeLimit?.readSec ?? 300));
+          setExecSec(String(next?.timeLimit?.execSec ?? 900));
+          setAutonomousTools(Array.isArray(next?.timeLimit?.autonomousTools) ? next.timeLimit.autonomousTools.join('\n') : '');
           setError('');
         } catch (problem) {
           setError(String(problem?.message ?? problem));
@@ -1817,9 +1783,10 @@ window.__ModuleLoader__.load({
         async (name, answer) => {
           const readonly = { ...(config?.tools?.readonly ?? {}), [name]: answer };
           await saveConfig({ tools: { readonly } });
-          setTools(null);
+          // 原地刷新，不把列表清空重挂载——否则每一行都会重新挂载、滚动条跳回顶部。
+          await readTools();
         },
-        [config, saveConfig],
+        [config, readTools, saveConfig],
       );
 
       // Every proposal at once. The proposals are a starting point, not an authority:
@@ -1841,8 +1808,8 @@ window.__ModuleLoader__.load({
         }
         await saveConfig({ tools: { readonly } });
         say(fill(t('tools.applied'), { n: added }));
-        setTools(null);
-      }, [config, saveConfig, say, t, tools]);
+        await readTools();
+      }, [config, readTools, saveConfig, say, t, tools]);
 
       // One group at a time. Same rule as apply-all — proposals are a starting
       // point, only confident ones, and a person's existing ticks always win —
@@ -1862,8 +1829,8 @@ window.__ModuleLoader__.load({
         }
         await saveConfig({ tools: { readonly } });
         say(fill(t('tools.applied'), { n: added }));
-        setTools(null);
-      }, [config, saveConfig, say, t, tools]);
+        await readTools();
+      }, [config, readTools, saveConfig, say, t, tools]);
 
       // Clearing, in two clicks. The first click only arms the button (and disarms
       // itself after a few seconds); the second one, while armed, sends the empty
@@ -1888,8 +1855,8 @@ window.__ModuleLoader__.load({
         setClearArmed(false);
         await saveConfig({ tools: { readonly: {} } });
         say(fill(t('tools.cleared'), { n: statedCount }));
-        setTools(null);
-      }, [clearArmed, saveConfig, say, statedCount, t]);
+        await readTools();
+      }, [clearArmed, readTools, saveConfig, say, statedCount, t]);
 
       const toggleModel = useCallback(
         (entry) => {
@@ -2303,32 +2270,35 @@ window.__ModuleLoader__.load({
               }),
             ),
 
-            h('div', { className: 'tgH', style: { marginTop: '14px' } }, t('limits.consultToggle')),
-            h('div', { className: 'tgHint' }, t('limits.firstResponseHint')),
-            h(
-              'label',
-              { className: 'tgCheck', style: { marginTop: '6px' } },
-              h('input', {
-                type: 'checkbox',
-                checked: consultEnabled,
-                disabled: busy,
-                onChange: (event) => setConsultEnabled(event.target.checked),
-              }),
-              h('span', { className: 'tgCheckName' }, t('limits.consultToggle')),
-            ),
+            h('div', { className: 'tgH', style: { marginTop: '14px' } }, t('limits.timeHeading')),
+            h('div', { className: 'tgHint' }, t('limits.timeHint')),
             h(
               'div',
               { className: 'tgRow' },
-              h('div', { className: 'tgLabel' }, t('limits.firstResponse')),
+              h('div', { className: 'tgLabel' }, t('limits.readSec')),
               h('input', {
                 className: 'tgInput tgInputNum',
                 type: 'number',
                 min: 1,
-                value: firstResponseSec,
-                disabled: !consultEnabled || busy,
-                onChange: (event) => setFirstResponseSec(event.target.value),
+                value: readSec,
+                disabled: busy,
+                onChange: (event) => setReadSec(event.target.value),
               }),
             ),
+            h(
+              'div',
+              { className: 'tgRow' },
+              h('div', { className: 'tgLabel' }, t('limits.execSec')),
+              h('input', {
+                className: 'tgInput tgInputNum',
+                type: 'number',
+                min: 1,
+                value: execSec,
+                disabled: busy,
+                onChange: (event) => setExecSec(event.target.value),
+              }),
+            ),
+            h('div', { className: 'tgHint', style: { marginTop: '6px' } }, t('limits.fullUnlimited')),
 
             h('div', { className: 'tgHint', style: { marginTop: '12px' } }, t('limits.autonomousHint')),
             h('textarea', {
@@ -2338,31 +2308,6 @@ window.__ModuleLoader__.load({
               placeholder: 'memory_',
               onChange: (event) => setAutonomousTools(event.target.value),
             }),
-
-            h('div', { className: 'tgH', style: { marginTop: '14px' } }, t('limits.budgetHeading')),
-            h('div', { className: 'tgHint' }, t('limits.budgetHint')),
-            ...presetNames.flatMap((name) => [
-              h('div', { className: 'tgH', style: { marginTop: '10px', fontSize: '13px' } }, t(`limits.preset.${name}`)),
-              ...presetFields.map((field) =>
-                h(
-                  'div',
-                  { className: 'tgRow' },
-                  h('div', { className: 'tgLabel' }, t(`limits.field.${field}`)),
-                  h('input', {
-                    className: 'tgInput tgInputNum',
-                    type: 'number',
-                    min: 1,
-                    value: presetsDraft[name]?.[field] ?? '',
-                    disabled: busy,
-                    onChange: (event) =>
-                      setPresetsDraft((prev) => ({
-                        ...prev,
-                        [name]: { ...(prev[name] ?? {}), [field]: event.target.value },
-                      })),
-                  }),
-                ),
-              ),
-            ]),
 
             h(
               'div',
@@ -2385,24 +2330,13 @@ window.__ModuleLoader__.load({
                         sameHostCooldownSec: Number(cooldown === '' ? 0 : cooldown),
                         scriptScanLines: Number(scanLines === '' ? 0 : scanLines),
                       },
-                      budget: {
-                        consultEnabled,
-                        firstResponseSec: Number(firstResponseSec === '' ? 120 : firstResponseSec),
+                      timeLimit: {
+                        readSec: Number(readSec === '' ? 300 : readSec),
+                        execSec: Number(execSec === '' ? 900 : execSec),
                         autonomousTools: autonomousTools
                           .split('\n')
                           .map((line) => line.trim())
                           .filter((line) => line !== ''),
-                        presets: Object.fromEntries(
-                          presetNames.map((name) => [
-                            name,
-                            Object.fromEntries(
-                              presetFields.map((field) => [
-                                field,
-                                Number(presetsDraft[name]?.[field] ?? 0),
-                              ]),
-                            ),
-                          ]),
-                        ),
                       },
                     }),
                 },

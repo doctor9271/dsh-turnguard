@@ -22,13 +22,13 @@
  *   scripts.mjs   reading a script before running it
  *   pulse.mjs     the per-host cooldown
  *   models.mjs    which model calls may leave the machine
- *   budget.mjs    the authorisation/spend record kept in `budget.json`
- *   hardgate.mjs  the authorisation state machine + five ordered gates
+ *   budget.mjs    the authorisation + turn-timer record kept in `budget.json`
+ *   hardgate.mjs  the authorisation state machine + per-mode time limit
  *
- * Three hooks do the work: `session/event` freezes the mode at `turn/start`, feeds a
- * real user's words into the authorisation state at `user/message`, and marks the
- * first deliverable at `assistant/message`; `tools/pre-execute` judges every call
- * against both the mode and the budget; `llm/stream` judges every model call against
+ * Two hooks do the work: `session/event` freezes the mode at `turn/start` and feeds a
+ * real user's words into the authorisation state at `user/message`;
+ * `tools/pre-execute` judges every call against the mode, the install gate and the
+ * per-mode time limit; `llm/stream` judges every model call against
  * the allow-list. There is deliberately no fourth opinion — anything that skipped
  * these would be a hole, so there is nothing else.
  */
@@ -47,9 +47,7 @@ import {
   normalizeSessionBudget,
   pruneBudgetSessions,
   readBudgetState,
-  remainingOf,
   reviveStaleBudget,
-  withPreset,
   withBudgetSession,
   writeBudgetState,
 } from './budget.mjs';
@@ -65,8 +63,6 @@ import {
   AUTH_EXEC,
   decideHardGate,
   isAutonomousMessage,
-  markOutput,
-  spendStep,
 } from './hardgate.mjs';
 import { BASE_PATH, createHandler } from './http.mjs';
 import { COOKIE_LIMIT, countCookies, describeHealth, recordLaunch, recordMeasurement } from './cookie-health.mjs';
@@ -87,7 +83,7 @@ import { catalogOf } from './toolcatalog.mjs';
 let config = defaultConfig();
 /** Per-session modes. */
 let state = defaultState();
-/** Per-session authorisation + spend budgets, backed by `budget.json`. */
+/** Per-session authorisation + turn timers, backed by `budget.json`. */
 let budgetState = defaultBudgetState();
 /** Per-session todo-observation counters, in memory only (never written to disk). */
 let todoState = defaultTodoState();
@@ -485,20 +481,20 @@ export function record(entry) {
 }
 
 /**
- * One session's budget record, normalised from disk. A missing record starts fresh
- * under the configured default preset; a malformed one falls back to the strictest
- * reading through `normalizeSessionBudget` (fail-closed).
+ * One session's turn record, normalised from disk. A missing record starts a fresh
+ * timer; a malformed one falls back to the strictest reading through
+ * `normalizeSessionBudget` (fail-closed).
  */
 function budgetRecord(rootId, now = Date.now()) {
   const raw = budgetState?.sessions?.[rootId];
   if (raw === undefined) {
-    return freshSessionBudget(config, config?.budget?.defaultPreset, now);
+    return freshSessionBudget(now);
   }
   // A record restored from disk can carry a startedAt from days ago (the budget
   // file keeps 200 sessions for 30 days). elapsedSec would then read days and
-  // deny the very first call as "本轮总时长已到顶". Revive it as a fresh turn
-  // under the same preset/limits/authorisation before normalising.
-  return normalizeSessionBudget(reviveStaleBudget(raw, config, now), config, now);
+  // deny the very first call as "time is up". Revive it as a fresh window under the
+  // same authorisation before normalising.
+  return normalizeSessionBudget(reviveStaleBudget(raw, config, now), now);
 }
 
 /** Persist one session's budget record (copy-on-write). */
@@ -527,27 +523,20 @@ function textOf(message) {
 }
 
 /**
- * A new turn zeroes the previous turn's spend counters but carries the authorisation
- * forward. Only a session that already has a budget is touched — a session whose
- * first message has not arrived yet gets no record here, so the authorisation state
- * is only ever created by a real user message (the sole entry point by design).
+ * A new turn starts a fresh time window but carries authorisation forward. Only a
+ * session that already has a record is touched — a session whose first message has
+ * not arrived yet gets no record here, so the authorisation state is only ever
+ * created by a real user message (the sole entry point by design).
  */
 function resetTurnBudget(rootId, now = Date.now()) {
   const raw = budgetState?.sessions?.[rootId];
   if (raw === undefined) return;
-  const prev = normalizeSessionBudget(raw, config, now);
-  // A new turn starts a fresh budget, but under the preset the person actually chose
-  // — not the global default. Using the default here silently threw away the second
-  // level of the switch every time a turn rolled over.
-  const fresh = freshSessionBudget(config, prev.preset, now);
-  const carry = prev.custom === true
-    ? { ...fresh, limits: { ...fresh.limits, ...prev.limits } }
-    : fresh;
+  const prev = normalizeSessionBudget(raw, now);
+  const fresh = freshSessionBudget(now);
   saveBudgetRecord(
     rootId,
     {
-      ...carry,
-      custom: prev.custom === true,
+      ...fresh,
       auth: prev.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
       execScope: Array.isArray(prev.execScope) ? [...prev.execScope] : [],
     },
@@ -639,7 +628,7 @@ export function judge(exec) {
       mode: snapshot.mode,
       config,
       cwd,
-      budget: normalizeSessionBudget(raw, config, now),
+      budget: normalizeSessionBudget(raw, now),
       scriptScans: scans,
       pulse: beat,
       now,
@@ -840,29 +829,14 @@ export function apply(ctx) {
         const text = textOf(event.data);
         const record = budgetRecord(sessionId, now);
         // An injected background message (dream upkeep, schedule tick) is not a
-        // person speaking. It must not flip auth to consult, start a first-response
-        // clock, or consume a renewal — otherwise a nightly memory tidy silently
-        // cancels the owner's exec grant and gets stopped by the step cap.
+        // person speaking. It must not flip auth to consult or consume a renewal —
+        // otherwise a nightly memory tidy silently cancels the owner's exec grant.
         const next = isAutonomousMessage(text, config)
           ? applyAutoMessage(record)
           : applyUserMessage(record, text, config, now);
         saveBudgetRecord(sessionId, next, now);
         note(`auth=${next.auth} scope=${String(next.execScope?.length ?? 0)} session=${sessionId}`);
         return;
-      }
-      // The first message with actual text is the first deliverable. Tool-only
-      // assistant turns are not an answer and must not start the "has output" flag.
-      if (event?.type === 'assistant/message') {
-        const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : [];
-        const answered = blocks.some(
-          (block) => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '',
-        );
-        if (!answered) return;
-        const now = Date.now();
-        const record = budgetRecord(sessionId, now);
-        if (record?.firstResponseAt === null || record?.firstResponseAt === undefined) {
-          saveBudgetRecord(sessionId, markOutput(record, now), now);
-        }
       }
     },
     { global: true, prepend: true },
@@ -902,22 +876,13 @@ export function apply(ctx) {
       }
 
       if (verdict.allow) {
-        // A denied call must not spend a step; an allowed one does. Read-only calls
-        // spend both the step and the readonly勘察 allowance.
-        if (tracked) {
-          const readonly = classifyTool(String(exec?.name ?? ''), config?.tools?.readonly ?? null) === 'read';
-          try {
-            saveBudgetRecord(rootId, spendStep(budgetRecord(rootId, now), readonly, now), now);
-          } catch (error) {
-            note(`budget spend failed: ${String(error?.message ?? error)}`);
-          }
-        }
         return next();
       }
 
       // A boundary violation is not neutral: the second one in a turn revokes a
       // grant the person gave, until they authorise again in their own words.
-      if (tracked) {
+      // Hitting the time limit is not a boundary violation — it is a normal stop.
+      if (tracked && verdict.gate !== 'timeLimit') {
         try {
           const { record: nextRecord, revoked } = applyViolation(budgetRecord(rootId, now), now);
           saveBudgetRecord(rootId, nextRecord, now);
@@ -1012,23 +977,11 @@ function panelApi() {
     // which is the one thing the file exists to prevent.
     ledger: (limit) => readAuditTail(AUDIT_PATH, limit),
     tools: () => toolCatalog(),
-    // One session's budget, normalised, with the remaining headroom the panel
-    // renders. Read-only: the numbers come from the live budget record, never from
-    // the request. The limits a person edits go through the config patch instead.
+    // One session's turn record (authorisation + timer start), normalised.
+    // Read-only: the numbers come from the live record, never from the request.
+    // The time limits a person edits go through the config patch instead.
     budget: (sessionId) => {
-      const record = budgetRecord(String(sessionId ?? ''));
-      return { ...record, remaining: remainingOf(record) };
-    },
-    // The second level of the switch. A preset choice writes the session's own
-    // budget record — never the global config — so two conversations can run under
-    // different presets at once. This is the only write path to a budget record from
-    // outside the gate, and it can only change the limits, not the spend or the auth.
-    applyPreset: (sessionId, preset, custom, limits) => {
-      const id = String(sessionId ?? '');
-      const record = budgetRecord(id);
-      const next = withPreset(record, config, preset, { custom, limits }, Date.now());
-      saveBudgetRecord(id, next);
-      return { ...next, remaining: remainingOf(next) };
+      return budgetRecord(String(sessionId ?? ''));
     },
     // Todo reminder, read-only. The counters are in-memory observation of tool
     // calls, never a progress record and never written to disk. The panel renders
