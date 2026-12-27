@@ -523,6 +523,18 @@ function textOf(message) {
 }
 
 /**
+ * Whether a session event is a message the person actually typed. Memory
+ * snapshots, time-context reminders, schedule ticks and other plugin-injected
+ * `user/message` events carry a different `source.kind` (or no source at all)
+ * and must never rewrite this turn's auth or restart its timer.
+ */
+function isHumanMessage(event) {
+  const source = event?.data?.source;
+  if (source === 'user') return true;
+  return source !== null && typeof source === 'object' && source.kind === 'user';
+}
+
+/**
  * A new turn starts a fresh time window but carries authorisation forward. Only a
  * session that already has a record is touched — a session whose first message has
  * not arrived yet gets no record here, so the authorisation state is only ever
@@ -538,6 +550,7 @@ function resetTurnBudget(rootId, now = Date.now()) {
     {
       ...fresh,
       auth: prev.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
+      resumeAuth: prev.resumeAuth,
       execScope: Array.isArray(prev.execScope) ? [...prev.execScope] : [],
     },
     now,
@@ -825,6 +838,7 @@ export function apply(ctx) {
       // The user's own words are the ONLY authorisation input. A model reply passed
       // here would just be text with no exec word, so a self-report cannot escalate.
       if (event?.type === 'user/message') {
+        if (!isHumanMessage(event)) return;
         const now = Date.now();
         const text = textOf(event.data);
         const record = budgetRecord(sessionId, now);

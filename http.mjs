@@ -187,6 +187,7 @@ export function budgetView(api, query) {
     ...timer,
     alerts: timer.exceeded ? ['timeSec'] : [],
     limits: {
+      consultSec: config?.timeLimit?.consultSec ?? defaultTimeLimitConfig().consultSec,
       readSec: config?.timeLimit?.readSec ?? defaultTimeLimitConfig().readSec,
       execSec: config?.timeLimit?.execSec ?? defaultTimeLimitConfig().execSec,
     },
@@ -210,6 +211,7 @@ export function todoView(api, query) {
     steps: Number(data?.steps ?? 0),
     interval: Number(data?.interval ?? 0),
     stale: data?.stale === true,
+    updatedAt: Number(data?.updatedAt ?? 0),
   };
 }
 
@@ -351,12 +353,15 @@ export function patchConfig(api, patch) {
   if (patch?.budget !== undefined) ignored.push('budget');
 
   if (patch?.timeLimit !== undefined) {
-    // Only the two mode limits are writable. `full` is always unlimited and has no
-    // number; every other key is reported as ignored, never stored. Each number must
-    // be a positive integer — a zero, negative or non-numeric value keeps the old
-    // number instead of becoming "unlimited".
+    // Consult + the two mode limits are writable. `full` is always unlimited and
+    // has no number; every other key is reported as ignored, never stored. Each
+    // number must be a positive integer — a zero, negative or non-numeric value
+    // keeps the old number instead of becoming "unlimited".
     const current = config.timeLimit ?? defaultTimeLimitConfig();
     const timeLimit = {
+      consultSec: Number.isFinite(current.consultSec) && current.consultSec > 0
+        ? Math.floor(current.consultSec)
+        : defaultTimeLimitConfig().consultSec,
       readSec: Number.isFinite(current.readSec) && current.readSec > 0
         ? Math.floor(current.readSec)
         : defaultTimeLimitConfig().readSec,
@@ -367,11 +372,11 @@ export function patchConfig(api, patch) {
     };
     if (patch.timeLimit !== null && typeof patch.timeLimit === 'object' && !Array.isArray(patch.timeLimit)) {
       for (const key of Object.keys(patch.timeLimit)) {
-        if (key !== 'readSec' && key !== 'execSec' && key !== 'autonomousTools') {
+        if (key !== 'consultSec' && key !== 'readSec' && key !== 'execSec' && key !== 'autonomousTools') {
           ignored.push(`timeLimit.${key}`);
         }
       }
-      for (const field of ['readSec', 'execSec']) {
+      for (const field of ['consultSec', 'readSec', 'execSec']) {
         if (patch.timeLimit[field] === undefined) continue;
         const value = Number(patch.timeLimit[field]);
         if (Number.isFinite(value) && value > 0) {

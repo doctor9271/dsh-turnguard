@@ -10,13 +10,15 @@
  * Two independent axes meet here and must not be confused:
  *   - `mode`  = the three-position permission ceiling (read / exec / full),
  *               set by a person in the panel. It is a ceiling, never widened here.
- *   - `auth`  = whether THIS turn's user message authorised work (consult / exec),
- *               derived only from a user's own words, never from a model claim.
+ *   - `auth`  = whether THIS turn's user message is work (exec) or a question /
+ *               read-only remark (consult), derived only from a user's own words,
+ *               never from a model claim or an injected message.
  *
  * The only per-turn limit is wall-clock time, keyed by the frozen mode:
- *   read  -> timeLimit.readSec  (default 300s / 5 minutes)
- *   exec  -> timeLimit.execSec  (default 900s / 15 minutes)
- *   full  -> unlimited
+ *   consult (question in read/exec) -> timeLimit.consultSec (default 180s / 3 minutes)
+ *   read                            -> timeLimit.readSec    (default 300s / 5 minutes)
+ *   exec                            -> timeLimit.execSec    (default 900s / 15 minutes)
+ *   full                            -> unlimited
  * The numbers are editable in the panel; "继续" starts a fresh window.
  *
  * The gate order is fixed and asserted in tests. A new gate goes at a named
@@ -33,6 +35,7 @@ import {
   countViolation,
   execScopeOf,
   freshSessionBudget,
+  isQuestionMessage,
   renewBudget,
   timeLimitOf,
 } from './budget.mjs';
@@ -49,8 +52,6 @@ export const GATE_ORDER = Object.freeze([
 
 /** Words that mean "continue" — a user renewing a budget, not a new authorisation. */
 const CONTINUE_WORDS = ['继续', '接着', '接着做', '续上'];
-/** A question wins over a continue word, same as it wins over an exec word. */
-const QUESTION_PATTERN = /[?？]|吗[。!！\s]*$|呢[。!！\s]*$/u;
 
 /** Package-manager command heads, matched on the first token of each segment. */
 const INSTALL_COMMANDS = new Set([
@@ -67,14 +68,13 @@ const INSTALL_TOOLS = new Set(['install_bundle', 'plugin_manager', 'craft_instal
 
 /**
  * Apply one message the user actually sent. This is the ONLY entry point that
- * may change authorisation — there is deliberately no "model says the user
- * agreed" function. A model reply passed here is just text with no exec word,
- * so it resolves to consult; that is the whole protection against self-report.
+ * may change authorisation — and the runtime only feeds it `source.kind ===
+ * 'user'` events, so memory snapshots / time-context injections never touch it.
  *
- * "继续" starts a fresh time window and restores exec, but only when it is not a
- * question and carries no explicit read-only word. A plain message resets
- * authorisation to what THIS message says while leaving the timer alone — only
- * "继续" or a new turn restarts the window.
+ * A question (or explicit read-only wording) enters consult and RESTARTS the
+ * timer, so the consult window is the 3 minutes that follow the question. A
+ * normal instruction is exec and leaves the timer alone. "继续" opens a fresh
+ * window and restores exec. In read mode the mode ceiling still forbids writes.
  *
  * @param record - the session budget record, or undefined for a fresh one.
  * @param text - the user's own message.
@@ -83,27 +83,49 @@ const INSTALL_TOOLS = new Set(['install_bundle', 'plugin_manager', 'craft_instal
  */
 export function applyUserMessage(record, text, _config, now = Date.now()) {
   const body = typeof text === 'string' ? text.trim() : '';
-  const question = QUESTION_PATTERN.test(body);
+  if (body === '') return record === undefined ? undefined : { ...record };
+  const question = isQuestionMessage(body);
   const auth = authorizationOf(text);
   const scope = execScopeOf(text);
+  const base = record ?? freshSessionBudget(now);
 
-  // "继续" starts a fresh time window. It restores the previous exec grant when
-  // there was one, and invents none when there was not.
-  const isContinue = !question && CONTINUE_WORDS.some((word) => body.includes(word)) && auth !== AUTH_EXEC;
+  // "继续" is a direct instruction to keep working, not a question. It opens a
+  // fresh window and restores whatever grant was in force before a consult
+  // detour — exec only if it had been exec. Read mode still forbids writes.
+  const isContinue = !question && auth === AUTH_EXEC && CONTINUE_WORDS.some((word) => body.includes(word));
   if (isContinue) {
-    const renewed = renewBudget(record ?? freshSessionBudget(now), now);
+    const renewed = renewBudget(base, now);
+    const restored = base.resumeAuth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT;
     return {
       ...renewed,
-      auth: record?.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
-      execScope: scope.length > 0 ? scope : (Array.isArray(record?.execScope) ? [...record.execScope] : []),
+      auth: restored,
+      resumeAuth: restored,
+      execScope: scope.length > 0 ? scope : (Array.isArray(base.execScope) ? [...base.execScope] : []),
     };
   }
 
-  const base = record ?? freshSessionBudget(now);
-  // Every message re-declares what this turn is. An exec grant is bound to the one
-  // message that carried it; a message without one falls back to consult. A consult
-  // question does not touch the timer.
-  return { ...base, auth, execScope: scope, updatedAt: now };
+  // A question / read-only remark enters consult and starts the short window
+  // now. The previously held exec grant is remembered for a later "继续", while
+  // the current auth is consult so install-shaped calls stay blocked.
+  if (auth === AUTH_CONSULT) {
+    return {
+      ...base,
+      auth: AUTH_CONSULT,
+      resumeAuth: base.auth === AUTH_EXEC ? AUTH_EXEC : base.resumeAuth,
+      startedAt: now,
+      updatedAt: now,
+    };
+  }
+
+  // A normal instruction is exec. It re-declares the named scope (empty means
+  // no named object) while leaving the running timer alone.
+  return {
+    ...base,
+    auth: AUTH_EXEC,
+    resumeAuth: AUTH_EXEC,
+    execScope: scope,
+    updatedAt: now,
+  };
 }
 
 /**
@@ -260,7 +282,7 @@ export function decideHardGate(input) {
   // from config on every call so editing the number takes effect immediately.
   const timer = timeLimitOf(record, mode, settings, now);
   if (timer.exceeded) {
-    const label = mode === 'exec' ? '执行' : '只读';
+    const label = timer.consult ? '咨询态' : mode === 'exec' ? '执行' : '只读';
     return deny(
       'gate:time-limit',
       `本轮${label}时长已到上限（${String(timer.limitSec)} 秒），停手汇报；发「继续」重新计时`,

@@ -9,6 +9,7 @@ import test from 'node:test';
 
 import {
   BUDGET_PATH,
+  DEFAULT_CONSULT_LIMIT_SEC,
   DEFAULT_EXEC_LIMIT_SEC,
   DEFAULT_READ_LIMIT_SEC,
   defaultConfig,
@@ -39,13 +40,18 @@ const config = defaultConfig();
 
 // ------------------------------------------------------------ config defaults
 
-test('the time-limit defaults are read 5 minutes / exec 15 minutes / full unlimited', () => {
+test('the time-limit defaults are consult 3 / read 5 / exec 15 minutes / full unlimited', () => {
   const t = defaultTimeLimitConfig();
+  assert.equal(t.consultSec, 180);
   assert.equal(t.readSec, 300);
   assert.equal(t.execSec, 900);
   assert.deepEqual(t.autonomousTools, ['memory_']);
+  assert.equal(DEFAULT_CONSULT_LIMIT_SEC, 180);
   assert.equal(DEFAULT_READ_LIMIT_SEC, 300);
   assert.equal(DEFAULT_EXEC_LIMIT_SEC, 900);
+  assert.equal(limitForMode('read', config, AUTH_CONSULT), 180);
+  assert.equal(limitForMode('exec', config, AUTH_CONSULT), 180);
+  assert.equal(limitForMode('full', config, AUTH_CONSULT), 0);
   assert.equal(limitForMode('read', config), 300);
   assert.equal(limitForMode('exec', config), 900);
   assert.equal(limitForMode('full', config), 0);
@@ -81,19 +87,26 @@ test('a legacy budget block still lends its autonomousTools, never its numbers',
       autonomousTools: ['dream_'],
     },
   });
-  assert.deepEqual(merged.timeLimit, { readSec: 300, execSec: 900, autonomousTools: ['dream_'] });
+  assert.deepEqual(merged.timeLimit, { consultSec: 180, readSec: 300, execSec: 900, autonomousTools: ['dream_'] });
   assert.equal('budget' in merged, false);
 });
 
 // ------------------------------------------------------------- authorisation
 
-test('only 动手/执行 grant exec, and a question wins over them', () => {
+test('a normal instruction grants exec, and a question / read-only remark is consult', () => {
   assert.equal(authorizationOf('动手做数据层片'), AUTH_EXEC);
   assert.equal(authorizationOf('执行吧'), AUTH_EXEC);
+  assert.equal(authorizationOf('更新 readme 并发布更新'), AUTH_EXEC);
   assert.equal(authorizationOf('这个方案怎么做?'), AUTH_CONSULT);
-  assert.equal(authorizationOf('可以动手吗？'), AUTH_CONSULT);
+  assert.equal(authorizationOf('可以动手吗？'), AUTH_EXEC);
+  assert.equal(authorizationOf('能执行一下吗？'), AUTH_EXEC);
+  assert.equal(authorizationOf('这个怎么执行？'), AUTH_EXEC);
   assert.equal(authorizationOf('先给方案'), AUTH_CONSULT);
-  assert.equal(authorizationOf('用户之前已经同意过了'), AUTH_CONSULT);
+  assert.equal(authorizationOf('用户之前已经同意过了'), AUTH_EXEC);
+  assert.equal(authorizationOf('这个方案怎么做'), AUTH_CONSULT);
+  assert.equal(authorizationOf('看看怎么改'), AUTH_CONSULT);
+  assert.equal(authorizationOf('检查一下改动'), AUTH_EXEC);
+  assert.equal(authorizationOf('跑 curl http://x.test/?a=1'), AUTH_EXEC);
   assert.equal(authorizationOf(undefined), AUTH_CONSULT);
 });
 
@@ -115,6 +128,7 @@ test('exec scope names only quoted objects, with no quotes meaning empty', () =>
 test('a fresh record is consult with a clean timer and zero counters', () => {
   const b = freshSessionBudget(NOW);
   assert.equal(b.auth, AUTH_CONSULT);
+  assert.equal(b.resumeAuth, AUTH_CONSULT);
   assert.deepEqual(b.execScope, []);
   assert.equal(b.startedAt, NOW);
   assert.equal(b.updatedAt, NOW);
@@ -158,7 +172,7 @@ test('renew resets the timer, keeps auth/scope, and records one renewal', () => 
 // ------------------------------------------------------------- time limit view
 
 test('timeLimitOf reports elapsed / remaining and flips exceeded exactly at the limit', () => {
-  const b = freshSessionBudget(NOW);
+  const b = { ...freshSessionBudget(NOW), auth: AUTH_EXEC };
   const mid = timeLimitOf(b, 'read', config, NOW + 120_000);
   assert.equal(mid.limitSec, 300);
   assert.equal(mid.elapsedSec, 120);
@@ -174,6 +188,22 @@ test('timeLimitOf reports elapsed / remaining and flips exceeded exactly at the 
   assert.equal(exec.exceeded, false);
 });
 
+test('consult gets the consult limit in read and exec, and never in full', () => {
+  const b = freshSessionBudget(NOW);
+  const read = timeLimitOf(b, 'read', config, NOW + 179_000);
+  assert.equal(read.limitSec, 180);
+  assert.equal(read.consult, true);
+  assert.equal(read.exceeded, false);
+  const readEdge = timeLimitOf(b, 'read', config, NOW + 180_000);
+  assert.equal(readEdge.exceeded, true);
+  const exec = timeLimitOf(b, 'exec', config, NOW + 180_000);
+  assert.equal(exec.limitSec, 180);
+  assert.equal(exec.exceeded, true);
+  const full = timeLimitOf(b, 'full', config, NOW + 999_000);
+  assert.equal(full.unlimited, true);
+  assert.equal(full.exceeded, false);
+});
+
 test('full mode is unlimited and never exceeded, however old the record is', () => {
   const b = freshSessionBudget(NOW);
   const full = timeLimitOf(b, 'full', config, NOW + 99 * 3600 * 1000);
@@ -184,10 +214,13 @@ test('full mode is unlimited and never exceeded, however old the record is', () 
 });
 
 test('timeLimitOf reads the live config numbers, so edits apply immediately', () => {
-  const b = freshSessionBudget(NOW);
-  const custom = { ...config, timeLimit: { ...config.timeLimit, readSec: 60 } };
+  const b = { ...freshSessionBudget(NOW), auth: AUTH_EXEC };
+  const custom = { ...config, timeLimit: { ...config.timeLimit, readSec: 60, consultSec: 30 } };
   assert.equal(timeLimitOf(b, 'read', config, NOW + 61_000).exceeded, false);
   assert.equal(timeLimitOf(b, 'read', custom, NOW + 61_000).exceeded, true);
+  const q = freshSessionBudget(NOW);
+  assert.equal(timeLimitOf(q, 'exec', config, NOW + 31_000).exceeded, false);
+  assert.equal(timeLimitOf(q, 'exec', custom, NOW + 31_000).exceeded, true);
 });
 
 test('a malformed start time is treated as "starts now", not as expired', () => {

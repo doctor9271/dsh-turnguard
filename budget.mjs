@@ -4,8 +4,10 @@
  * The old budget mechanism (presets, step caps, first-draft line, read-only cap,
  * output goal, consult first-response line) is gone. What remains is one rule:
  * each mode gets a wall-clock limit for a turn — read 5 minutes, exec 15 minutes,
- * full unlimited — and the numbers are editable in the panel. The "继续" message
- * starts a fresh window under the same number.
+ * full unlimited — and a turn that contains a question (or explicit read-only
+ * wording) drops into consult mode, whose default limit is 3 minutes. The numbers
+ * are editable in the panel. The "继续" message starts a fresh window and restores
+ * an execution grant.
  *
  * This file is DATA ONLY: shapes, pure helpers, read/write of `budget.json`
  * (the file name is kept so existing records survive; its content is now just
@@ -16,36 +18,61 @@
  */
 import {
   BUDGET_PATH,
+  DEFAULT_CONSULT_LIMIT_SEC,
   DEFAULT_EXEC_LIMIT_SEC,
   DEFAULT_READ_LIMIT_SEC,
   defaultTimeLimitConfig,
 } from './defaults.mjs';
 import { readJson, writeJsonAtomic } from './store.mjs';
 
-/** Authorisation states. `exec` is only needed for install-shaped calls now. */
+/** Authorisation states. `exec` is what a normal user instruction grants. */
 export const AUTH_CONSULT = 'consult';
 export const AUTH_EXEC = 'exec';
 
-/** Words that grant a scoped execution authorisation. */
-const EXEC_WORDS = ['动手', '执行'];
 /** Words that explicitly put the message back into read/consult. */
-const READONLY_WORDS = ['不动手', '先讨论', '只回答', '先给方案', '只看'];
-/** A question wins over an authorisation word in the same message. */
-const QUESTION_PATTERN = /[?？]|吗[。!！\s]*$|呢[。!！\s]*$/u;
+const READONLY_WORDS = [
+  '不动手', '不要动手', '别动手',
+  '不执行', '不要执行', '别执行',
+  '先讨论', '只回答', '先给方案', '只看',
+];
+/**
+ * The two words that make a message an execution instruction even when it is
+ * phrased as a question. "能执行吗？" is permission to run, not a consultancy
+ * question; every other interrogative still opens consult mode.
+ */
+const EXEC_WORDS = ['执行', '动手'];
+/**
+ * Question detection. A trailing question mark, a Chinese question particle at the
+ * end, an interrogative word opening a clause, or an interrogative ending all put
+ * the turn into consult. A `?` in the middle of a URL or command does not.
+ */
+const QUESTION_PATTERN =
+  /[?？]\s*$|(?:^|[\s\u4e00-\u9fff])[?？]|(?:吗|呢|么)[。!！\s]*$|(?:^|[，,。；;！!\n]\s*)(?:请问|为什么|为啥|怎么|如何|能不能|可不可以|是否|是不是|什么|哪|谁|几|多少)|(?:为什么|为啥|如何|能不能|可不可以|是否|是不是|怎么办|怎么样|怎么(?:做|办|改|写|弄|处理|解决|用|看|回事)?|什么(?:意思|情况|时候|东西)|哪(?:个|里|儿)?(?:好|对|行|合适)?)[。!！\s]*$/u;
+
+/** Whether one piece of user text reads as a question. */
+export function isQuestionMessage(text) {
+  return typeof text === 'string' && QUESTION_PATTERN.test(text.trim());
+}
 
 /**
  * Read the authorisation state a user message grants. Bound to that one message;
  * it is never promoted by a model claiming "the user agreed".
  *
- * The read-only words are tested FIRST on purpose: `不动手` contains `动手`, so
- * checking the exec words first would turn a refusal into an authorisation.
+ * A normal instruction is execution authorisation; a question, an explicit
+ * read-only phrase, or an empty message is consult. 执行 / 动手 override a
+ * question mark, while a negated phrase (不动手 / 不要执行) stays consult.
+ * In read mode the mode ceiling still blocks every write; in exec mode consult
+ * can read and write but only for the short consult limit. Install-shaped calls
+ * still need a named object.
  */
 export function authorizationOf(text) {
-  if (typeof text !== 'string') return AUTH_CONSULT;
-  if (QUESTION_PATTERN.test(text.trim())) return AUTH_CONSULT;
+  if (typeof text !== 'string' || text.trim() === '') return AUTH_CONSULT;
+  // An explicit "不动手 / 不要动手" is a negation, not an execution keyword.
   if (READONLY_WORDS.some((word) => text.includes(word))) return AUTH_CONSULT;
+  // 执行 / 动手 override even a question mark: "能执行吗？" is authorisation.
   if (EXEC_WORDS.some((word) => text.includes(word))) return AUTH_EXEC;
-  return AUTH_CONSULT;
+  if (isQuestionMessage(text)) return AUTH_CONSULT;
+  return AUTH_EXEC;
 }
 
 /**
@@ -73,6 +100,7 @@ export function defaultBudgetState() {
 export function freshSessionBudget(now = Date.now()) {
   return {
     auth: AUTH_CONSULT,
+    resumeAuth: AUTH_CONSULT,
     execScope: [],
     startedAt: now,
     updatedAt: now,
@@ -89,8 +117,14 @@ export function normalizeSessionBudget(raw, now = Date.now()) {
   const base = freshSessionBudget(now);
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const used = raw.used ?? {};
+  const auth = raw.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT;
   return {
-    auth: raw.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
+    auth,
+    resumeAuth: raw.resumeAuth === AUTH_CONSULT
+      ? AUTH_CONSULT
+      : raw.resumeAuth === AUTH_EXEC
+        ? AUTH_EXEC
+        : auth,
     execScope: Array.isArray(raw.execScope)
       ? raw.execScope.filter((v) => typeof v === 'string' && v !== '')
       : [],
@@ -117,15 +151,22 @@ export function reviveStaleBudget(raw, config, now = Date.now()) {
   const tl = config?.timeLimit ?? defaultTimeLimitConfig();
   const maxLimitSec = Math.max(
     0,
+    positiveInt(tl.consultSec, DEFAULT_CONSULT_LIMIT_SEC),
     positiveInt(tl.readSec, DEFAULT_READ_LIMIT_SEC),
     positiveInt(tl.execSec, DEFAULT_EXEC_LIMIT_SEC),
   );
   const spanMs = Math.max(6 * 60 * 60 * 1000, maxLimitSec * 1000 * 2);
   if (now - startedAt <= spanMs) return raw;
   const fresh = freshSessionBudget(now);
+  const auth = raw.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT;
   return {
     ...fresh,
-    auth: raw.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
+    auth,
+    resumeAuth: raw.resumeAuth === AUTH_CONSULT
+      ? AUTH_CONSULT
+      : raw.resumeAuth === AUTH_EXEC
+        ? AUTH_EXEC
+        : auth,
     execScope: Array.isArray(raw.execScope)
       ? raw.execScope.filter((v) => typeof v === 'string' && v !== '')
       : [],
@@ -156,9 +197,8 @@ export function withBudgetSession(state, sessionId, record, now = Date.now()) {
 }
 
 /**
- * "继续" opens a fresh time window under the same authorisation. The global time
- * limit is read from config at decision time, so nothing about the limit is
- * stored on the record.
+ * "继续" opens a fresh time window. The global time limit is read from config at
+ * decision time, so nothing about the limit is stored on the record.
  */
 export function renewBudget(record, now = Date.now()) {
   const latest = record ?? freshSessionBudget(now);
@@ -177,9 +217,10 @@ export function renewBudget(record, now = Date.now()) {
  * The wall-clock limit for a mode, in seconds. 0 means unlimited (full only).
  * Bad config numbers fall back to the documented defaults, never to unlimited.
  */
-export function limitForMode(mode, config) {
+export function limitForMode(mode, config, auth = AUTH_EXEC) {
   if (mode === 'full') return 0;
   const tl = config?.timeLimit ?? defaultTimeLimitConfig();
+  if (auth === AUTH_CONSULT) return positiveInt(tl.consultSec, DEFAULT_CONSULT_LIMIT_SEC);
   if (mode === 'exec') return positiveInt(tl.execSec, DEFAULT_EXEC_LIMIT_SEC);
   return positiveInt(tl.readSec, DEFAULT_READ_LIMIT_SEC);
 }
@@ -190,13 +231,15 @@ export function limitForMode(mode, config) {
  */
 export function timeLimitOf(record, mode, config, now = Date.now()) {
   const normalizedMode = mode === 'exec' || mode === 'full' ? mode : 'read';
-  const limitSec = limitForMode(normalizedMode, config);
+  const auth = record?.auth === AUTH_CONSULT ? AUTH_CONSULT : AUTH_EXEC;
+  const limitSec = limitForMode(normalizedMode, config, auth);
   const rawStart = Number(record?.startedAt);
   const startedAt = Number.isFinite(rawStart) && rawStart > 0 ? rawStart : now;
   const elapsedSec = Math.max(0, Math.floor((now - startedAt) / 1000));
   if (limitSec <= 0) {
     return {
       mode: normalizedMode,
+      consult: false,
       unlimited: true,
       limitSec: null,
       elapsedSec,
@@ -206,6 +249,7 @@ export function timeLimitOf(record, mode, config, now = Date.now()) {
   }
   return {
     mode: normalizedMode,
+    consult: auth === AUTH_CONSULT,
     unlimited: false,
     limitSec,
     elapsedSec,

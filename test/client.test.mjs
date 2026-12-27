@@ -305,12 +305,14 @@ test('the composer learns whether its session is running before deciding', () =>
   assert.ok(/byId\?\.\[sessionId\]\?\.running === true/.test(body), 'must read the running flag for its own session');
 });
 
-test('the panel has a todo tab and reads its nudge on demand', () => {
-  // The nudge is opt-in: opening the panel to flip a mode never pays for the read,
-  // and a session change drops the previous conversation's step count.
+test('the panel has a todo tab and keeps its nudge live while the pane is open', () => {
+  // The nudge is opt-in: opening the panel to flip a mode never pays for the read.
+  // While the todo pane is open it polls, because the old on-demand read went stale
+  // as soon as the turn kept running. A session change drops the old count.
   assert.ok(SOURCE.includes("['todo', t('tabs.todo')"), 'the todo tab must be registered');
   assert.ok(SOURCE.includes('getJson(`${API}/todo${query}`)'), 'the card must read the host todo view');
-  assert.ok(SOURCE.includes("if (tab === 'todo' && todo === null) readTodo()"), 'the read must be on demand');
+  assert.ok(SOURCE.includes("if (tab !== 'todo') return undefined"), 'polling only while the todo pane is open');
+  assert.ok(SOURCE.includes('setInterval(readTodo, 2000)'), 'the open pane refreshes on a timer');
   assert.ok(SOURCE.includes('setTodo(null)'), 'a session change must drop the previous todo');
 });
 

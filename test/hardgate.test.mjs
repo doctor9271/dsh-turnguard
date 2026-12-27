@@ -47,6 +47,7 @@ function execBudget(overrides = {}) {
   return {
     ...base,
     auth: AUTH_EXEC,
+    resumeAuth: AUTH_EXEC,
     execScope: ['lodash'],
     ...overrides,
   };
@@ -72,9 +73,22 @@ test('an exec word grants exec only with a named scope', () => {
   assert.deepEqual(record.execScope, ['lodash']);
 });
 
-test('a question wins over an exec word', () => {
-  const record = applyUserMessage(undefined, '能动手改一下吗？', CONFIG, NOW);
+test('an ordinary question enters consult', () => {
+  const record = applyUserMessage(undefined, '能改一下吗？', CONFIG, NOW);
   assert.equal(record.auth, AUTH_CONSULT);
+});
+
+test('执行 / 动手 override a question mark and grant exec', () => {
+  const a = applyUserMessage(undefined, '能动手改一下吗？', CONFIG, NOW);
+  assert.equal(a.auth, AUTH_EXEC);
+  const b = applyUserMessage(undefined, '可以执行吗？', CONFIG, NOW);
+  assert.equal(b.auth, AUTH_EXEC);
+});
+
+test('explicit negations stay consult even though they contain 执行 / 动手', () => {
+  assert.equal(applyUserMessage(undefined, '不要执行，先看看？', CONFIG, NOW).auth, AUTH_CONSULT);
+  assert.equal(applyUserMessage(undefined, '可以不要动手吗？', CONFIG, NOW).auth, AUTH_CONSULT);
+  assert.equal(applyUserMessage(undefined, '先讨论，继续', CONFIG, NOW).auth, AUTH_CONSULT);
 });
 
 test('a read-only word wins over the exec word it contains', () => {
@@ -82,10 +96,12 @@ test('a read-only word wins over the exec word it contains', () => {
   assert.equal(record.auth, AUTH_CONSULT);
 });
 
-test('a plain message without an exec word resets a prior exec grant to consult', () => {
+test('an ordinary question resets a prior exec grant to consult', () => {
   const exec = applyUserMessage(undefined, '动手做「X」', CONFIG, NOW);
-  const next = applyUserMessage(exec, '这个怎么样', CONFIG, NOW + 1000);
+  const next = applyUserMessage(exec, '这个怎么样？', CONFIG, NOW + 1000);
   assert.equal(next.auth, AUTH_CONSULT);
+  assert.equal(next.resumeAuth, AUTH_EXEC, 'the prior grant is remembered for 继续');
+  assert.equal(next.startedAt, NOW + 1000, 'the consult window starts at the question');
 });
 
 test('继续 renews the time window and restores a prior exec grant', () => {
@@ -98,6 +114,16 @@ test('继续 renews the time window and restores a prior exec grant', () => {
   assert.equal(renew.used.violations, 1);
 });
 
+test('继续 restores the exec grant remembered across a consult detour', () => {
+  const asked = applyUserMessage(execBudget(), '这一步为什么失败？', CONFIG, NOW + 1000);
+  assert.equal(asked.auth, AUTH_CONSULT);
+  assert.equal(asked.resumeAuth, AUTH_EXEC);
+  const back = applyUserMessage(asked, '继续', CONFIG, NOW + 2000);
+  assert.equal(back.auth, AUTH_EXEC);
+  assert.equal(back.resumeAuth, AUTH_EXEC);
+  assert.equal(back.startedAt, NOW + 2000);
+});
+
 test('继续 on a consult session does not invent an exec grant', () => {
   const consult = applyUserMessage(undefined, '讲的是啥？', CONFIG, NOW);
   const renew = applyUserMessage(consult, '继续', CONFIG, NOW + 1000);
@@ -105,11 +131,12 @@ test('继续 on a consult session does not invent an exec grant', () => {
   assert.equal(renew.startedAt, NOW + 1000);
 });
 
-test('继续 as a question does not renew', () => {
+test('继续 as a question starts a consult window instead of a renewal', () => {
   const exec = applyUserMessage(undefined, '动手做「X」', CONFIG, NOW);
   const asked = applyUserMessage(exec, '继续吗？', CONFIG, NOW + 2000);
-  assert.equal(asked.startedAt, NOW, 'a question must not reset the timer');
+  assert.equal(asked.startedAt, NOW + 2000, 'the consult window starts at the question');
   assert.equal(asked.auth, AUTH_CONSULT);
+  assert.equal(asked.used.renewals, 0, 'a question is not a renewal');
 });
 
 test('an automatic message changes nothing', () => {
@@ -236,7 +263,7 @@ test('isInstallCall recognises package managers and install tools', () => {
 });
 
 test('gate 3: read mode is denied once 5 minutes have passed', () => {
-  const late = freshSessionBudget(NOW - 300_000);
+  const late = execBudget({ startedAt: NOW - 300_000 });
   const result = decideHardGate({
     tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
     mode: 'read', config: CONFIG, budget: late, cwd: 'C:\\work', now: NOW,
@@ -246,6 +273,20 @@ test('gate 3: read mode is denied once 5 minutes have passed', () => {
   assert.equal(result.rule, 'gate:time-limit');
   assert.match(result.detail, /只读/u);
   assert.match(result.detail, /300 秒/u);
+});
+
+test('gate 3: a consult turn is denied at 3 minutes in either mode', () => {
+  const late = freshSessionBudget(NOW - 180_000);
+  for (const mode of ['read', 'exec']) {
+    const result = decideHardGate({
+      tool: 'read', args: { file_path: 'C:\\work\\a.txt' },
+      mode, config: CONFIG, budget: late, cwd: 'C:\\work', now: NOW,
+    });
+    assert.equal(result.allow, false);
+    assert.equal(result.gate, 'timeLimit');
+    assert.match(result.detail, /咨询态/u);
+    assert.match(result.detail, /180 秒/u);
+  }
 });
 
 test('gate 3: exec mode gets 15 minutes, not 5', () => {
@@ -280,17 +321,17 @@ test('gate 3: full mode is unlimited, even for an hours-old record', () => {
 
 test('gate 3: the numbers come from config and apply immediately', () => {
   const config = { ...CONFIG, timeLimit: { ...CONFIG.timeLimit, readSec: 60, execSec: 120 } };
-  const fiveMin = freshSessionBudget(NOW - 300_000);
+  const fiveMin = execBudget({ startedAt: NOW - 300_000 });
   assert.equal(
     decideHardGate({ tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read', config, budget: fiveMin, cwd: 'C:\\work', now: NOW }).rule,
     'gate:time-limit',
   );
-  const oneMin = freshSessionBudget(NOW - 60_000);
+  const oneMin = execBudget({ startedAt: NOW - 60_000 });
   assert.equal(
     decideHardGate({ tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read', config, budget: oneMin, cwd: 'C:\\work', now: NOW }).rule,
     'gate:time-limit',
   );
-  const fifty = freshSessionBudget(NOW - 50_000);
+  const fifty = execBudget({ startedAt: NOW - 50_000 });
   assert.equal(
     decideHardGate({ tool: 'read', args: { file_path: 'C:\\work\\a.txt' }, mode: 'read', config, budget: fifty, cwd: 'C:\\work', now: NOW }).allow,
     true,

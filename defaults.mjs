@@ -67,6 +67,8 @@ const PROFILE_ROOT = agreesWithPortable ? `${PORTABLE_HOME}\\profiles` : join(DS
 export const DEFAULT_READ_LIMIT_SEC = 300;
 /** 执行档每轮默认最多 15 分钟（秒）。 */
 export const DEFAULT_EXEC_LIMIT_SEC = 900;
+/** 咨询态（问句 / 只读语气）每轮默认最多 3 分钟（秒）。 */
+export const DEFAULT_CONSULT_LIMIT_SEC = 180;
 
 /**
  * 按档位的时长上限。不再有预算预设：只有 read / exec 两个秒数，面板可直接改；
@@ -77,6 +79,7 @@ export const DEFAULT_EXEC_LIMIT_SEC = 900;
  */
 export function defaultTimeLimitConfig() {
   return {
+    consultSec: DEFAULT_CONSULT_LIMIT_SEC,
     readSec: DEFAULT_READ_LIMIT_SEC,
     execSec: DEFAULT_EXEC_LIMIT_SEC,
     autonomousTools: ['memory_'],
@@ -201,6 +204,7 @@ function mergeTimeLimit(raw, legacy) {
   const base = defaultTimeLimitConfig();
   const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   return {
+    consultSec: positiveInt(source?.consultSec, base.consultSec),
     readSec: positiveInt(source?.readSec, base.readSec),
     execSec: positiveInt(source?.execSec, base.execSec),
     autonomousTools: arrayOf(

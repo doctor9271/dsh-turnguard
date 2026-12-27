@@ -257,15 +257,21 @@ test('the old budget block is reported and never written back', () => {
 
 test('the budget view raises a red alert only once the mode limit is exceeded', () => {
   const { api } = stub();
+  api.budget = () => ({
+    session: 's1',
+    ...freshSessionBudget(Date.now()),
+    auth: 'exec',
+    resumeAuth: 'exec',
+  });
   const view = budgetView(api, { session: 's1' });
   assert.equal(view.ok, true);
   assert.equal(view.mode, 'read');
   assert.equal(view.limitSec, 300);
   assert.equal(view.exceeded, false);
   assert.deepEqual(view.alerts, [], 'a fresh record has no alerts');
-  assert.deepEqual(view.limits, { readSec: 300, execSec: 900 });
+  assert.deepEqual(view.limits, { consultSec: 180, readSec: 300, execSec: 900 });
 
-  const record = freshSessionBudget(Date.now() - 301_000);
+  const record = { ...freshSessionBudget(Date.now() - 301_000), auth: 'exec', resumeAuth: 'exec' };
   api.budget = () => ({
     session: 's1',
     ...record,
@@ -325,21 +331,50 @@ test('the todo route is read-only and answers its method check', async () => {
 
 test('an exec-mode budget view applies the exec limit', () => {
   const { api } = stub({ config: { mode: { global: 'exec', workspaces: {} } } });
+  api.budget = () => ({
+    session: 's1',
+    ...freshSessionBudget(Date.now()),
+    auth: 'exec',
+    resumeAuth: 'exec',
+  });
   const view = budgetView(api, { session: 's1' });
   assert.equal(view.mode, 'exec');
   assert.equal(view.limitSec, 900);
+  assert.equal(view.limits.consultSec, 180);
   assert.equal(view.limits.readSec, 300);
   assert.equal(view.limits.execSec, 900);
 });
 
 test('the budget view reads time-limit numbers straight from config', () => {
   const { api } = stub({
-    config: { timeLimit: { readSec: 45, execSec: 70, autonomousTools: [] } },
+    config: { timeLimit: { consultSec: 25, readSec: 45, execSec: 70, autonomousTools: [] } },
+  });
+  api.budget = () => ({
+    session: 's1',
+    ...freshSessionBudget(Date.now()),
+    auth: 'exec',
+    resumeAuth: 'exec',
   });
   const view = budgetView(api, { session: 's1' });
   assert.equal(view.limitSec, 45);
+  assert.equal(view.limits.consultSec, 25);
   assert.equal(view.limits.readSec, 45);
   assert.equal(view.limits.execSec, 70);
+});
+
+test('a consult record uses the consult limit even in exec mode', () => {
+  const { api } = stub({ config: { mode: { global: 'exec', workspaces: {} } } });
+  api.budget = () => ({
+    session: 's1',
+    ...freshSessionBudget(Date.now() - 181_000),
+    auth: 'consult',
+  });
+  const view = budgetView(api, { session: 's1' });
+  assert.equal(view.mode, 'exec');
+  assert.equal(view.consult, true);
+  assert.equal(view.limitSec, 180);
+  assert.equal(view.exceeded, true);
+  assert.deepEqual(view.alerts, ['timeSec']);
 });
 
 test('the old preset route is gone', async () => {

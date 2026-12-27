@@ -99,7 +99,7 @@ function beginTurn(ctx, session = SESSION, turn = 1) {
 }
 
 function userMessage(ctx, text, session = SESSION) {
-  turnHook(ctx)({ id: session, header: { cwd: CWD } }, { type: 'user/message', data: { content: text } });
+  turnHook(ctx)({ id: session, header: { cwd: CWD } }, { type: 'user/message', data: { content: text, source: 'user' } });
 }
 
 async function gate(ctx, name, args, agent = { id: SESSION }) {
@@ -136,23 +136,42 @@ test('a user message with an exec word and a named scope is filed into the budge
   assert.deepEqual(rec.execScope, ['lodash']);
 });
 
-test('a question wins over an exec word and opens no timer of its own', () => {
+test('执行 / 动手 in a question still grants exec', () => {
   const ctx = mounted();
   beginTurn(ctx);
   userMessage(ctx, '能动手装个「lodash」吗？');
   const rec = getBudgetState().sessions[SESSION];
-  assert.equal(rec.auth, 'consult');
+  assert.equal(rec.auth, 'exec');
+  assert.deepEqual(rec.execScope, ['lodash']);
   assert.equal('questionAt' in rec, false);
   assert.equal(Number.isFinite(rec.startedAt), true);
 });
 
-test('a plain message resets a prior exec grant to consult', () => {
+test('an ordinary question resets a prior exec grant to consult', () => {
   const ctx = mounted();
   beginTurn(ctx);
   userMessage(ctx, '动手做「X」');
   assert.equal(getBudgetState().sessions[SESSION].auth, 'exec');
-  userMessage(ctx, '这个怎么样');
+  userMessage(ctx, '这个怎么样？');
   assert.equal(getBudgetState().sessions[SESSION].auth, 'consult');
+});
+
+test('plugin-injected user/message events never touch authorisation', () => {
+  const ctx = mounted();
+  beginTurn(ctx);
+  userMessage(ctx, '动手做「X」');
+  const before = getBudgetState().sessions[SESSION];
+  turnHook(ctx)(
+    { id: SESSION, header: { cwd: CWD } },
+    { type: 'user/message', data: { content: '为什么失败？', source: { kind: 'memory' } } },
+  );
+  turnHook(ctx)(
+    { id: SESSION, header: { cwd: CWD } },
+    { type: 'user/message', data: { content: '为什么失败？' } },
+  );
+  const after = getBudgetState().sessions[SESSION];
+  assert.equal(after.auth, 'exec');
+  assert.equal(after.startedAt, before.startedAt);
 });
 
 // ---------------------------------------------------------------------------

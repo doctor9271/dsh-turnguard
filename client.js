@@ -211,7 +211,8 @@ window.__ModuleLoader__.load({
       'limits.cooldown': '同一地址冷却（秒）',
       'limits.scanlines': '只扫脚本前 N 行',
       'limits.timeHeading': '档位时长上限',
-      'limits.timeHint': '按当前档位限制每轮工具调用的总时长；到点后停手汇报，发「继续」重新计时。全权档不受限制。负数或空值会被忽略并保留原值。',
+      'limits.timeHint': '按当前档位限制每轮工具调用的总时长；出现问句就进入咨询态，按咨询时长计时（默认 3 分钟，执行档下可读写）；「执行 / 动手」即使带问号也按执行授权算。到点后停手汇报，发「继续」重新计时。全权档不受限制。',
+      'limits.consultSec': '咨询态上限（秒，默认 180）',
       'limits.readSec': '只读档上限（秒，默认 300）',
       'limits.execSec': '执行档上限（秒，默认 900）',
       'limits.fullUnlimited': '全权档：不限制时长',
@@ -412,7 +413,8 @@ window.__ModuleLoader__.load({
       'limits.cooldown': 'Per-host cooldown (s)',
       'limits.scanlines': 'Scan first N lines of a script',
       'limits.timeHeading': 'Per-mode time limit',
-      'limits.timeHint': 'Caps the wall-clock time of tool calls per turn for the mode in force; when time is up the turn stops and "继续" restarts the clock. Full mode is unlimited. Negative or empty values are ignored and keep the old value.',
+      'limits.timeHint': 'Caps the wall-clock time of tool calls per turn for the mode in force; a question drops the turn into consult and uses the consult limit (default 3 minutes; exec mode may still read and write). 执行 / 动手 override a question mark and stay in exec. When time is up the turn stops and "继续" restarts the clock. Full mode is unlimited.',
+      'limits.consultSec': 'Consult limit (s, default 180)',
       'limits.readSec': 'Read mode limit (s, default 300)',
       'limits.execSec': 'Exec mode limit (s, default 900)',
       'limits.fullUnlimited': 'Full mode: no time limit',
@@ -1559,6 +1561,7 @@ window.__ModuleLoader__.load({
       const [hostsText, setHostsText] = useState('');
       const [cooldown, setCooldown] = useState('');
       const [scanLines, setScanLines] = useState('');
+      const [consultSec, setConsultSec] = useState('');
       const [readSec, setReadSec] = useState('');
       const [execSec, setExecSec] = useState('');
       const [autonomousTools, setAutonomousTools] = useState('');
@@ -1619,6 +1622,7 @@ window.__ModuleLoader__.load({
           setHostsText(Array.isArray(next?.hosts?.blocked) ? next.hosts.blocked.join('\n') : '');
           setCooldown(String(next?.limits?.sameHostCooldownSec ?? ''));
           setScanLines(String(next?.limits?.scriptScanLines ?? ''));
+          setConsultSec(String(next?.timeLimit?.consultSec ?? 180));
           setReadSec(String(next?.timeLimit?.readSec ?? 300));
           setExecSec(String(next?.timeLimit?.execSec ?? 900));
           setAutonomousTools(Array.isArray(next?.timeLimit?.autonomousTools) ? next.timeLimit.autonomousTools.join('\n') : '');
@@ -1710,12 +1714,16 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId]);
 
-      // Fetch on first visit to the tab, and forget the answer when the session
-      // changes: the counter belongs to one conversation, so a previous session's
-      // "已 N 步未更新" must never show under a new one.
+      // While the todo pane is open, poll the live counter. The host's tally only
+      // changes when tools run, so an on-demand read went stale the moment the turn
+      // kept going ("已 26 步" while the count had long reset on a new turn).
+      // The read is cheap and read-only, and it stops when the pane is left.
       useEffect(() => {
-        if (tab === 'todo' && todo === null) readTodo();
-      }, [tab, todo, readTodo]);
+        if (tab !== 'todo') return undefined;
+        readTodo();
+        const id = setInterval(readTodo, 2000);
+        return () => clearInterval(id);
+      }, [tab, readTodo]);
 
       useEffect(() => {
         setTodo(null);
@@ -2275,6 +2283,19 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'tgRow' },
+              h('div', { className: 'tgLabel' }, t('limits.consultSec')),
+              h('input', {
+                className: 'tgInput tgInputNum',
+                type: 'number',
+                min: 1,
+                value: consultSec,
+                disabled: busy,
+                onChange: (event) => setConsultSec(event.target.value),
+              }),
+            ),
+            h(
+              'div',
+              { className: 'tgRow' },
               h('div', { className: 'tgLabel' }, t('limits.readSec')),
               h('input', {
                 className: 'tgInput tgInputNum',
@@ -2331,6 +2352,7 @@ window.__ModuleLoader__.load({
                         scriptScanLines: Number(scanLines === '' ? 0 : scanLines),
                       },
                       timeLimit: {
+                        consultSec: Number(consultSec === '' ? 180 : consultSec),
                         readSec: Number(readSec === '' ? 300 : readSec),
                         execSec: Number(execSec === '' ? 900 : execSec),
                         autonomousTools: autonomousTools
