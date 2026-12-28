@@ -198,7 +198,7 @@ test('each slot is registered through inject, so a missing one is survivable', (
   const wrapped = slots.filter((entry) => entry.deferred === true).map((entry) => entry.name);
   assert.deepEqual(wrapped, [
     'conversation.input.left', 'sidebar.panellist', 'main',
-    'conversation.session.header.utilities',
+    'conversation.session.header.utilities', 'conversation.chat.turnTail',
   ]);
 });
 

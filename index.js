@@ -53,7 +53,7 @@ import {
 } from './budget.mjs';
 import { BUILTIN_TOOLS, classifyReason, classifyTool } from './classify.mjs';
 import { blockedHostIn } from './command.mjs';
-import { AUDIT_PATH, CONFIG_PATH, LOG_PATH, STATE_PATH, defaultConfig, defaultState, mergeConfig } from './defaults.mjs';
+import { AUDIT_PATH, CONFIG_PATH, INSTALL_ALLOW_TTL_MS, LOG_PATH, STATE_PATH, defaultConfig, defaultState, mergeConfig } from './defaults.mjs';
 import { COMMAND_TOOLS, decide } from './gate.mjs';
 import {
   applyUserMessage,
@@ -75,6 +75,7 @@ import { resolveMode, pruneSessions } from './scope.mjs';
 import { scanCommand } from './scripts.mjs';
 import { beginTurn, coveringSnapshot, endTurn } from './snapshot.mjs';
 import { promotePending } from './switch.mjs';
+import { addInstallAsk, clearInstallAsk, installAskOf } from './installask.mjs';
 import { readJson, writeJsonAtomic } from './store.mjs';
 import { defaultTodoState, observeTool, resetTodo, todoView } from './todo.mjs';
 import { catalogOf } from './toolcatalog.mjs';
@@ -552,6 +553,7 @@ function resetTurnBudget(rootId, now = Date.now()) {
       auth: prev.auth === AUTH_EXEC ? AUTH_EXEC : AUTH_CONSULT,
       resumeAuth: prev.resumeAuth,
       execScope: Array.isArray(prev.execScope) ? [...prev.execScope] : [],
+      installIntent: prev.installIntent === true,
     },
     now,
   );
@@ -621,7 +623,7 @@ export function judge(exec) {
   const beat = COMMAND_TOOLS.has(tool) ? pulseFor(args?.command, snapshot.turn, beatSession) : undefined;
 
   const decision = decide({ tool, args, mode: snapshot.mode, config, cwd, scriptScans: scans, pulse: beat });
-  let verdict = { ...decision, mode: snapshot.mode, source: snapshot.source, cwd };
+  let verdict = { ...decision, mode: snapshot.mode, source: snapshot.source, cwd, turn: snapshot.turn };
 
   // The hard gates are an authorisation layer on top of the mode ceiling. They only
   // exist for a session that has actually received a user message (that is what
@@ -655,6 +657,7 @@ export function judge(exec) {
         level: hard.level,
         gate: hard.gate,
         reason: hard.reason,
+        ...(hard.installAsk === true ? { installAsk: true, installTarget: hard.installTarget ?? '' } : {}),
       };
     }
   }
@@ -893,10 +896,30 @@ export function apply(ctx) {
         return next();
       }
 
+      // 安装闸的「轮尾选择卡」：执行档未点名、又不是安装意向的那次拒绝，记到
+      // state.installAsks 里，让 conversation.chat.turnTail 的卡片按「允许 / 不允许」来问。
+      if (verdict.installAsk === true && config.dryRun !== true) {
+        try {
+          state = addInstallAsk(
+            state,
+            {
+              sessionId: rootId,
+              turn: verdict.turn ?? 0,
+              target: verdict.installTarget ?? '',
+              tool: String(exec?.name ?? ''),
+            },
+            now,
+          );
+          writeJsonAtomic(STATE_PATH, state);
+        } catch (error) {
+          note(`install ask write failed: ${String(error?.message ?? error)}`);
+        }
+      }
+
       // A boundary violation is not neutral: the second one in a turn revokes a
       // grant the person gave, until they authorise again in their own words.
       // Hitting the time limit is not a boundary violation — it is a normal stop.
-      if (tracked && verdict.gate !== 'timeLimit') {
+      if (tracked && verdict.gate !== 'timeLimit' && verdict.installAsk !== true) {
         try {
           const { record: nextRecord, revoked } = applyViolation(budgetRecord(rootId, now), now);
           saveBudgetRecord(rootId, nextRecord, now);
@@ -1001,6 +1024,32 @@ function panelApi() {
     // calls, never a progress record and never written to disk. The panel renders
     // "已 N 步未更新" from this; nothing here can advance a todo.
     todo: (sessionId) => todoView(todoState, String(sessionId ?? ''), config?.todo?.interval),
+
+    // 安装闸的轮尾选择卡：读待处理的一项，和「允许 / 不允许」的落地。
+    installAsk: (sessionId, turn) => installAskOf(state, String(sessionId ?? ''), Number(turn) || 0),
+    resolveInstallAsk: (sessionId, turn, action) => {
+      const sid = String(sessionId ?? '');
+      const trn = Number(turn) || 0;
+      const ask = installAskOf(state, sid, trn);
+      if (ask === null) return { ok: false, code: 'not-found', message: '没有待处理的安装授权。' };
+      if (action !== 'allow' && action !== 'deny') {
+        return { ok: false, code: 'bad-action', message: '操作只能是 allow 或 deny。' };
+      }
+      if (action === 'allow') {
+        const now = Date.now();
+        const current = config.timeLimit ?? {};
+        const installAllow = Array.isArray(current.installAllow) ? [...current.installAllow] : [];
+        for (const item of ask.items) installAllow.push({ name: item.target, expiresAt: now + INSTALL_ALLOW_TTL_MS });
+        setConfig({ ...config, timeLimit: { ...current, installAllow } });
+      }
+      state = clearInstallAsk(state, sid, trn);
+      try {
+        writeJsonAtomic(STATE_PATH, state);
+      } catch (error) {
+        note(`install ask state write failed: ${String(error?.message ?? error)}`);
+      }
+      return { ok: true, action, items: ask.items.map((item) => item.target) };
+    },
 
     // ---- Desktop operations (folded in from dafeiyu-panel) -----------------
 

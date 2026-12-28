@@ -59,8 +59,22 @@ window.__ModuleLoader__.load({
       'composer.pending': '下一轮生效：{mode}',
       'composer.noSession': '这个对话还没就绪，等一会儿再点。',
       'composer.refused': '没能切换：{message}',
+      'installAsk.title': '安装被安装闸拦下了',
+      'installAsk.body': '本轮授权没有点名「{target}」。允许安装吗？允许后 24 小时内有效，过期需再授权。',
+      'installAsk.allow': '允许',
+      'installAsk.deny': '不允许',
+      'installAsk.done': '已处理。',
+      'installAsk.error': '提交失败：{message}',
+      'allow.heading': '面板允许（安装）',
+      'allow.hint': '这里允许一次，24 小时内该安装对象直接放行；过期需再授权。只读档仍不可安装。',
+      'allow.placeholder': '要允许的安装对象（包名 / 目标）',
+      'allow.add': '添加允许',
+      'allow.none': '还没有面板允许记录。',
+      'allow.remove': '删除',
+      'allow.expired': '已过期',
+      'allow.until': '至 {time}',
 
-      'tabs.scope': '档位',
+      'tabs.scope': '档位 · 限额 · 允许',
       'tabs.models': '模型',
       'tabs.todo': '清单提醒',
       'tabs.hosts': '域名与限额',
@@ -261,8 +275,22 @@ window.__ModuleLoader__.load({
       'composer.pending': 'Takes effect next turn: {mode}',
       'composer.noSession': 'This session is not ready yet.',
       'composer.refused': 'Could not switch: {message}',
+      'installAsk.title': 'Install blocked by turnguard',
+      'installAsk.body': 'This turn did not name 「{target}」. Allow this install? Allowed for 24 hours, then ask again.',
+      'installAsk.allow': 'Allow',
+      'installAsk.deny': 'Don\'t allow',
+      'installAsk.done': 'Done.',
+      'installAsk.error': 'Failed: {message}',
+      'allow.heading': 'Panel allow (install)',
+      'allow.hint': 'One allow covers this install target for 24 hours; after that ask again. Read mode still cannot install.',
+      'allow.placeholder': 'Install target to allow (package name / target)',
+      'allow.add': 'Add allow',
+      'allow.none': 'No panel allow entries yet.',
+      'allow.remove': 'Remove',
+      'allow.expired': 'expired',
+      'allow.until': 'until {time}',
 
-      'tabs.scope': 'Mode',
+      'tabs.scope': 'Mode · Limits · Allow',
       'tabs.models': 'Models',
       'tabs.todo': 'Todo nudge',
       'tabs.hosts': 'Domains & limits',
@@ -1565,6 +1593,7 @@ window.__ModuleLoader__.load({
       const [readSec, setReadSec] = useState('');
       const [execSec, setExecSec] = useState('');
       const [autonomousTools, setAutonomousTools] = useState('');
+      const [allowName, setAllowName] = useState('');
       // Which provider's models are showing. One at a time: the strip answers "which
       // providers exist", and the grid answers "what is in this one". Keeping every
       // provider open is what made the list long in the first place.
@@ -1874,6 +1903,22 @@ window.__ModuleLoader__.load({
         [allowed, saveConfig],
       );
 
+      const installAllowList = Array.isArray(config?.timeLimit?.installAllow) ? config.timeLimit.installAllow : [];
+      const addInstallAllow = useCallback(async () => {
+        const name = allowName.trim();
+        if (name === '') return;
+        const list = [...installAllowList, { name, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }];
+        await saveConfig({ timeLimit: { installAllow: list } });
+        setAllowName('');
+      }, [allowName, installAllowList, saveConfig]);
+      const removeInstallAllow = useCallback(
+        async (name, expiresAt) => {
+          const list = installAllowList.filter((item) => !(item.name === name && item.expiresAt === expiresAt));
+          await saveConfig({ timeLimit: { installAllow: list } });
+        },
+        [installAllowList, saveConfig],
+      );
+
       const providers = Array.isArray(catalog?.providers) ? catalog.providers : [];
       const known = new Set();
       for (const provider of providers) {
@@ -1893,13 +1938,13 @@ window.__ModuleLoader__.load({
       // a tab costs nothing: switching it never changes what the other two would
       // have said. The reason to do it at all is length — a provider with thirty
       // models used to push the host list a screen and a half down.
-      const pane = (key, node) => (tab === key ? node : null);
+      // 档位、限额、面板允许是同一件事的三个面，合在一个页签里；其它页签保持独立。
+      const pane = (key, node) => (tab === key || (tab === 'scope' && key === 'hosts') ? node : null);
 
       const tabs = [
         ['scope', t('tabs.scope'), ''],
         ['models', t('tabs.models'), allowed.length === 0 ? '' : String(allowed.length)],
         ['todo', t('tabs.todo'), todo?.stale === true ? '!' : ''],
-        ['hosts', t('tabs.hosts'), ''],
         ['tools', t('tabs.tools'), ''],
         ['ledger', t('tabs.ledger'), ''],
         ['ops', t('tabs.ops'), ''],
@@ -2062,6 +2107,50 @@ window.__ModuleLoader__.load({
                 setMode('session', sessionId, mode);
               },
             }),
+
+            h('div', { className: 'tgH', style: { marginTop: '14px' } }, t('allow.heading')),
+            h('div', { className: 'tgHint' }, t('allow.hint')),
+            installAllowList.length === 0
+              ? h('div', { className: 'tgEmpty' }, t('allow.none'))
+              : installAllowList.map((item) =>
+                  h(
+                    'div',
+                    { className: 'tgRow', key: `${item.name}|${item.expiresAt}` },
+                    h(
+                      'div',
+                      { className: 'tgLabel' },
+                      `${item.name} · ${item.expiresAt <= Date.now()
+                        ? t('allow.expired')
+                        : fill(t('allow.until'), { time: new Date(item.expiresAt).toLocaleString() })}`,
+                    ),
+                    h(
+                      'button',
+                      {
+                        className: 'tgBtn',
+                        type: 'button',
+                        disabled: busy,
+                        onClick: () => removeInstallAllow(item.name, item.expiresAt),
+                      },
+                      t('allow.remove'),
+                    ),
+                  ),
+                ),
+            h(
+              'div',
+              { className: 'tgRow' },
+              h('input', {
+                className: 'tgInput',
+                type: 'text',
+                value: allowName,
+                placeholder: t('allow.placeholder'),
+                onChange: (event) => setAllowName(event.target.value),
+              }),
+              h(
+                'button',
+                { className: 'tgBtn', type: 'button', disabled: busy, onClick: addInstallAllow },
+                t('allow.add'),
+              ),
+            ),
 
             h(
               'div',
@@ -2634,6 +2723,92 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * 轮尾「安装被拦下」的选择卡：只在该轮被安装闸以「执行档但未点名」拦下时
+     * 出现，两个按钮：允许 / 不允许。允许后写入 24 小时的面板允许记录。
+     */
+    function InstallAskCard(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => key;
+      const sessionId = String(props.sessionId ?? '');
+      const turnNo = Number(props.turn?.turn ?? 0);
+      const [ask, setAsk] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState('');
+
+      useEffect(() => {
+        let live = true;
+        let id = null;
+        let ticks = 0;
+        if (sessionId === '') return undefined;
+        (async () => {
+          try {
+            const query = new URLSearchParams({ session: sessionId, turn: String(turnNo) });
+            const body = await getJson(`${API}/install-ask?${query.toString()}`);
+            if (!live) return;
+            if (body?.ask !== null && body?.ask !== undefined) {
+              setAsk(body.ask);
+              if (id !== null) clearInterval(id);
+            }
+          } catch {
+            if (live) setAsk(null);
+          }
+        })();
+        // The card can mount before the last install denial of this turn has been
+        // written to state.json, so keep reading briefly until one appears.
+        id = setInterval(() => {
+          ticks += 1;
+          if (ticks > 20) {
+            clearInterval(id);
+            return;
+          }
+          (async () => {
+            try {
+              const query = new URLSearchParams({ session: sessionId, turn: String(turnNo) });
+              const body = await getJson(`${API}/install-ask?${query.toString()}`);
+              if (live && body?.ask !== null && body?.ask !== undefined) {
+                setAsk(body.ask);
+                clearInterval(id);
+              }
+            } catch {
+              // keep trying until the short window ends
+            }
+          })();
+        }, 1500);
+        return () => {
+          live = false;
+          if (id !== null) clearInterval(id);
+        };
+      }, [sessionId, turnNo]);
+
+      if (ask === null || !Array.isArray(ask.items) || ask.items.length === 0) return null;
+      const targets = ask.items.map((item) => item.target).join('、');
+      const answer = async (action) => {
+        setBusy(true);
+        try {
+          await postJson(`${API}/install-ask`, { session: sessionId, turn: turnNo, action });
+          setAsk(null);
+          setNote(t('installAsk.done'));
+        } catch (problem) {
+          setNote(fill(t('installAsk.error'), { message: String(problem?.message ?? problem) }));
+        } finally {
+          setBusy(false);
+        }
+      };
+      return h(
+        'div',
+        { className: 'tgCard', style: { marginTop: '10px' } },
+        h('div', { className: 'tgH' }, t('installAsk.title')),
+        h('div', { className: 'tgHint' }, fill(t('installAsk.body'), { target: targets })),
+        h(
+          'div',
+          { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
+          h('button', { className: 'tgBtn tgBtnPrimary', type: 'button', disabled: busy, onClick: () => answer('allow') }, t('installAsk.allow')),
+          h('button', { className: 'tgBtn', type: 'button', disabled: busy, onClick: () => answer('deny') }, t('installAsk.deny')),
+        ),
+        note === '' ? null : h('div', { className: 'tgHint' }, note),
+      );
+    }
+
     /** The icon in the sidebar list. Drawn in `currentColor` so the theme owns it. */
     function PanelGlyph(props) {
       const size = typeof props.size === 'number' ? props.size : 18;
@@ -2719,6 +2894,21 @@ window.__ModuleLoader__.load({
             locale: NS,
           },
           HeaderOps,
+        ),
+      );
+
+      // 轮尾安装授权卡：走 conversation.chat.turnTail（本轮结束处、操作行之前）。
+      // inject 给出 sessionId；turn 是 ownerProps。没有待处理项时组件返回 null。
+      ctx.slots.inject('conversation.chat.turnTail', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.chat.turnTail',
+            id: 'turnguard/install-ask',
+            order: 60,
+            locale: NS,
+            inject: (sessionId) => ({ sessionId }),
+          },
+          InstallAskCard,
         ),
       );
     }

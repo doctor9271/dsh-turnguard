@@ -87,7 +87,7 @@ test('a legacy budget block still lends its autonomousTools, never its numbers',
       autonomousTools: ['dream_'],
     },
   });
-  assert.deepEqual(merged.timeLimit, { consultSec: 180, readSec: 300, execSec: 900, autonomousTools: ['dream_'] });
+  assert.deepEqual(merged.timeLimit, { consultSec: 180, readSec: 300, execSec: 900, installAllow: [], autonomousTools: ['dream_'] });
   assert.equal('budget' in merged, false);
 });
 

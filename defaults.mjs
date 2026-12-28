@@ -69,6 +69,8 @@ export const DEFAULT_READ_LIMIT_SEC = 300;
 export const DEFAULT_EXEC_LIMIT_SEC = 900;
 /** 咨询态（问句 / 只读语气）每轮默认最多 3 分钟（秒）。 */
 export const DEFAULT_CONSULT_LIMIT_SEC = 180;
+/** 面板「允许安装」一次的有效期：一天（毫秒），过期要再授权。 */
+export const INSTALL_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 按档位的时长上限。不再有预算预设：只有 read / exec 两个秒数，面板可直接改；
@@ -83,6 +85,7 @@ export function defaultTimeLimitConfig() {
     readSec: DEFAULT_READ_LIMIT_SEC,
     execSec: DEFAULT_EXEC_LIMIT_SEC,
     autonomousTools: ['memory_'],
+    installAllow: [],
   };
 }
 
@@ -211,7 +214,26 @@ function mergeTimeLimit(raw, legacy) {
       source?.autonomousTools ?? legacy?.autonomousTools,
       base.autonomousTools,
     ),
+    installAllow: installAllowEntries(source?.installAllow ?? legacy?.installAllow),
   };
+}
+
+/**
+ * The panel's 24-hour install allow list: `{ name, expiresAt }` entries.
+ * A malformed entry is dropped — the list only ever shortens permission, never
+ * widens it by guessing what a broken value meant.
+ */
+function installAllowEntries(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    const expiresAt = Number(item.expiresAt);
+    if (name === '' || !Number.isFinite(expiresAt) || expiresAt <= 0) continue;
+    out.push({ name, expiresAt: Math.floor(expiresAt) });
+  }
+  return out;
 }
 
 /** A finite positive integer, or the fallback. */

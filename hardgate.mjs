@@ -35,6 +35,7 @@ import {
   countViolation,
   execScopeOf,
   freshSessionBudget,
+  installIntentOf,
   isQuestionMessage,
   renewBudget,
   timeLimitOf,
@@ -101,6 +102,7 @@ export function applyUserMessage(record, text, _config, now = Date.now()) {
       auth: restored,
       resumeAuth: restored,
       execScope: scope.length > 0 ? scope : (Array.isArray(base.execScope) ? [...base.execScope] : []),
+      installIntent: base.installIntent === true,
     };
   }
 
@@ -112,6 +114,7 @@ export function applyUserMessage(record, text, _config, now = Date.now()) {
       ...base,
       auth: AUTH_CONSULT,
       resumeAuth: base.auth === AUTH_EXEC ? AUTH_EXEC : base.resumeAuth,
+      installIntent: false,
       startedAt: now,
       updatedAt: now,
     };
@@ -124,6 +127,7 @@ export function applyUserMessage(record, text, _config, now = Date.now()) {
     auth: AUTH_EXEC,
     resumeAuth: AUTH_EXEC,
     execScope: scope,
+    installIntent: installIntentOf(text),
     updatedAt: now,
   };
 }
@@ -254,19 +258,28 @@ export function decideHardGate(input) {
     if (mode === 'read') {
       return deny('gate:mode-read', `${target || tool}：当前是只读档，安装需要人把档位切到执行或全权`, null, 'install', 'gate:mode-read');
     }
-    if (record?.auth !== AUTH_EXEC) {
-      return deny('gate:install', `${target || tool}：本轮是咨询态，未授权安装`, null, 'install', 'gate:install');
-    }
-    const namedHit = named.some((name) => target.toLowerCase().includes(String(name).toLowerCase()));
-    const allowedHit = allowed.some((name) => target.toLowerCase().includes(String(name).toLowerCase()));
-    if (!namedHit && !allowedHit) {
-      return deny(
-        'gate:install',
-        `${target || tool}：本轮授权未点名它，面板也未允许；请重发「动手安装 X」或在面板允许`,
-        null,
-        'install',
-        'gate:install',
-      );
+    // 全权档原本就不受安装闸限制：不弹卡，也不要求点名。
+    if (mode !== 'full') {
+      if (record?.auth !== AUTH_EXEC) {
+        return deny('gate:install', `${target || tool}：本轮是咨询态，未授权安装`, null, 'install', 'gate:install');
+      }
+      const namedHit = named.some((name) => target.toLowerCase().includes(String(name).toLowerCase()));
+      const allowedHit = installAllowed(allowed, target, now);
+      // 「安装 / 装 / 装一下」的肯定句本身就是安装意向，可直接放行；问句不算
+      // （authorizationOf 已把它判成 consult，轮不到这里）。
+      const intentHit = record?.installIntent === true;
+      if (!namedHit && !allowedHit && !intentHit) {
+        const refused = deny(
+          'gate:install',
+          `${target || tool}：本轮授权未点名它，面板也未允许；可在本轮结尾的选项卡里选择「允许」，或重发「动手安装 X」`,
+          null,
+          'install',
+          'gate:install',
+        );
+        refused.installAsk = true;
+        refused.installTarget = target;
+        return refused;
+      }
     }
   }
 
@@ -310,6 +323,25 @@ function installTarget(tool, args) {
     if (candidates.length > 0) return candidates[0];
   }
   return typeof tool === 'string' ? tool : '';
+}
+
+/**
+ * Whether the panel's allow list covers this install target at `now`.
+ * Entries are `{ name, expiresAt }` and last one day; expired entries do not
+ * count. A bare string (the old shape) is still honoured with no expiry.
+ */
+export function installAllowed(entries, target, now = Date.now()) {
+  if (!Array.isArray(entries)) return false;
+  const lower = String(target ?? '').toLowerCase();
+  if (lower === '') return false;
+  return entries.some((entry) => {
+    if (typeof entry === 'string') return entry !== '' && lower.includes(entry.toLowerCase());
+    if (entry === null || typeof entry !== 'object') return false;
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    const expiresAt = Number(entry.expiresAt);
+    if (name === '' || !Number.isFinite(expiresAt) || expiresAt <= now) return false;
+    return lower.includes(name.toLowerCase());
+  });
 }
 
 /** Strip a leading path from a command head (`C:\...\npm` -> `npm`). */

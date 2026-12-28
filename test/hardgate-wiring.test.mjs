@@ -181,7 +181,7 @@ test('plugin-injected user/message events never touch authorisation', () => {
 test('an authorised install passes, an un-named one is denied by the install gate', async () => {
   const ctx = mounted();
   beginTurn(ctx);
-  userMessage(ctx, '动手安装「lodash」');
+  userMessage(ctx, '动手做「lodash」');
 
   const named = await gate(ctx, 'pwsh', { command: 'npm install lodash' });
   assert.equal(named.nextCalled, true, 'a named install under an exec grant passes');
@@ -238,7 +238,7 @@ test('继续 restarts the timer and restores the exec grant', async () => {
 test('a delegate reaches the root budget record, not an empty session of its own', async () => {
   const ctx = mounted();
   beginTurn(ctx);
-  userMessage(ctx, '动手安装「lodash」');
+  userMessage(ctx, '动手做「lodash」');
 
   const child = {
     id: 'session-child',

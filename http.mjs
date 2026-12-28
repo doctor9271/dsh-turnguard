@@ -118,6 +118,20 @@ function asList(value) {
   return value.map((item) => String(item ?? '').trim()).filter((item) => item !== '');
 }
 
+/** `timeLimit.installAllow` 的可写形状：数组 `{ name, expiresAt }`；坏条目直接丢掉。 */
+function cleanInstallAllow(value) {
+  if (!Array.isArray(value)) return undefined;
+  const out = [];
+  for (const item of value) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    const expiresAt = Number(item.expiresAt);
+    if (name === '' || !Number.isFinite(expiresAt) || expiresAt <= 0) continue;
+    out.push({ name, expiresAt: Math.floor(expiresAt) });
+  }
+  return out;
+}
+
 /**
  * The whole picture the panel renders.
  *
@@ -213,6 +227,44 @@ export function todoView(api, query) {
     stale: data?.stale === true,
     updatedAt: Number(data?.updatedAt ?? 0),
   };
+}
+
+/**
+ * The turn-tail install card's read: is there a denied install waiting for a
+ * 「允许 / 不允许」 answer on this session's turn? Null when there is none.
+ */
+export function installAskView(api, query) {
+  const sessionId = String(query?.session ?? '');
+  const turn = Number(query?.turn ?? 0) || 0;
+  const ask = typeof api.installAsk === 'function' ? api.installAsk(sessionId, turn) : null;
+  if (ask === null || ask === undefined) return { ok: true, ask: null };
+  return {
+    ok: true,
+    ask: {
+      turn: Number(ask.turn ?? turn),
+      items: Array.isArray(ask.items)
+        ? ask.items.map((item) => ({ target: String(item?.target ?? ''), tool: String(item?.tool ?? '') }))
+        : [],
+    },
+  };
+}
+
+/** The turn-tail card's answer: 允许 (adds a one-day installAllow entry) or 不允许. */
+export function answerInstallAsk(api, body) {
+  const sessionId = String(body?.session ?? body?.sessionId ?? '');
+  const turn = Number(body?.turn ?? 0) || 0;
+  const action = String(body?.action ?? '');
+  if (action !== 'allow' && action !== 'deny') {
+    return { status: 400, body: { ok: false, code: 'bad-action', message: '操作只能是 allow 或 deny。' } };
+  }
+  if (typeof api.resolveInstallAsk !== 'function') {
+    return { status: 500, body: { ok: false, message: '安装授权接口不可用。' } };
+  }
+  const result = api.resolveInstallAsk(sessionId, turn, action);
+  if (result?.ok === false) {
+    return { status: result.code === 'not-found' ? 404 : 400, body: result };
+  }
+  return { status: 200, body: result };
 }
 
 /**
@@ -369,10 +421,11 @@ export function patchConfig(api, patch) {
         ? Math.floor(current.execSec)
         : defaultTimeLimitConfig().execSec,
       autonomousTools: Array.isArray(current.autonomousTools) ? [...current.autonomousTools] : [],
+      installAllow: Array.isArray(current.installAllow) ? current.installAllow.map((item) => ({ ...item })) : [],
     };
     if (patch.timeLimit !== null && typeof patch.timeLimit === 'object' && !Array.isArray(patch.timeLimit)) {
       for (const key of Object.keys(patch.timeLimit)) {
-        if (key !== 'consultSec' && key !== 'readSec' && key !== 'execSec' && key !== 'autonomousTools') {
+        if (key !== 'consultSec' && key !== 'readSec' && key !== 'execSec' && key !== 'autonomousTools' && key !== 'installAllow') {
           ignored.push(`timeLimit.${key}`);
         }
       }
@@ -392,6 +445,14 @@ export function patchConfig(api, patch) {
           timeLimit.autonomousTools = patch.timeLimit.autonomousTools.filter((v) => v.trim() !== '');
           changed.push('timeLimit.autonomousTools');
         } else ignored.push('timeLimit.autonomousTools');
+      }
+      if (patch.timeLimit.installAllow !== undefined) {
+        const cleaned = cleanInstallAllow(patch.timeLimit.installAllow);
+        if (cleaned === undefined) ignored.push('timeLimit.installAllow');
+        else {
+          timeLimit.installAllow = cleaned;
+          changed.push('timeLimit.installAllow');
+        }
       }
     } else {
       ignored.push('timeLimit');
@@ -469,6 +530,12 @@ export async function handle(request, api) {
   if (path === `${BASE_PATH}/todo`) {
     if (method !== 'GET') return { status: 405, body: { ok: false, message: '这个地址只接受 GET。' } };
     return { status: 200, body: todoView(api, request?.query) };
+  }
+
+  if (path === `${BASE_PATH}/install-ask`) {
+    if (method === 'GET') return { status: 200, body: installAskView(api, request?.query) };
+    if (method === 'POST') return answerInstallAsk(api, request?.body);
+    return { status: 405, body: { ok: false, message: '这个地址只接受 GET 或 POST。' } };
   }
 
   if (path === `${BASE_PATH}/mode`) {

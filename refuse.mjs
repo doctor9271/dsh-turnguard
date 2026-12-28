@@ -48,7 +48,7 @@ const RULE_REASON = {
   // Hard-gate slice. Unlike the rules above these are time-limit / authorisation
   // decisions, not permission-level decisions, so their sentence says which grant
   // or which time limit was hit — never "切档位" when the clock is what ran out.
-  'gate:install': '安装类动作需要本轮明确授权点名，或面板允许',
+  'gate:install': '安装类动作需要本轮明确授权点名，或面板允许（被拦时本轮结尾有「允许 / 不允许」选项卡）',
   'gate:mode-read': '当前是只读档，安装需要人把档位切到执行或全权',
   'gate:time-limit': '本轮该档位的时长已到上限，停手汇报，让人发「继续」重新计时',
   'gate:autonomous': '自主运行工具，跳过硬闸计时',

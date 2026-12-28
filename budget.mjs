@@ -54,6 +54,23 @@ export function isQuestionMessage(text) {
   return typeof text === 'string' && QUESTION_PATTERN.test(text.trim());
 }
 
+const INSTALL_INTENT_PATTERN = /(?:安装|装一下|装一个|装个|装吧|装下)/u;
+
+/**
+ * Whether this message expresses an intent to install something: a positive
+ * sentence with 安装 / 装 / 装一下. A question ("这个怎么安装？") is not an
+ * authorisation — it is still asking for a plan; a negated phrase is not one
+ * either.
+ */
+export function installIntentOf(text) {
+  if (typeof text !== 'string') return false;
+  const body = text.trim();
+  if (body === '') return false;
+  if (isQuestionMessage(body)) return false;
+  if (/(?:不要|别|不用|不)\s*(?:安装|装)/u.test(body)) return false;
+  return INSTALL_INTENT_PATTERN.test(body) || /(?:^|[\s，,。；;：:])装(?:$|[\s，,。；;：:])/u.test(body);
+}
+
 /**
  * Read the authorisation state a user message grants. Bound to that one message;
  * it is never promoted by a model claiming "the user agreed".
@@ -102,6 +119,7 @@ export function freshSessionBudget(now = Date.now()) {
     auth: AUTH_CONSULT,
     resumeAuth: AUTH_CONSULT,
     execScope: [],
+    installIntent: false,
     startedAt: now,
     updatedAt: now,
     used: { renewals: 0, violations: 0 },
@@ -128,6 +146,7 @@ export function normalizeSessionBudget(raw, now = Date.now()) {
     execScope: Array.isArray(raw.execScope)
       ? raw.execScope.filter((v) => typeof v === 'string' && v !== '')
       : [],
+    installIntent: raw.installIntent === true,
     startedAt: positiveInt(raw.startedAt, now),
     updatedAt: positiveInt(raw.updatedAt, now),
     used: {
